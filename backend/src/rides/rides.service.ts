@@ -726,12 +726,20 @@ export class RidesService {
         'Turn on Along in the app to share a ride with others.',
       );
     }
-    let poolId = input.joinPoolId;
-    if (!poolId) {
+    // An explicit poolId / joinPoolId means "join this open car"; neither means
+    // "open a new Along cabin".
+    const wantedPoolId = input.joinPoolId || input.poolId;
+    let pool = wantedPoolId ? await this.store.getPool(wantedPoolId) : null;
+    if (wantedPoolId && !pool) {
+      throw new BadRequestException('Pool not available');
+    }
+    if (pool && pool.status !== 'open') {
+      throw new BadRequestException('Pool not available');
+    }
+    if (!pool) {
       const now = Date.now();
-      poolId = `pool_${now.toString(36)}`;
-      await this.store.upsertPool({
-        id: poolId,
+      pool = await this.store.upsertPool({
+        id: `pool_${now.toString(36)}`,
         city: input.city || 'abuja',
         classId: input.classId || 'along',
         status: 'open',
@@ -749,40 +757,27 @@ export class RidesService {
         updatedAt: now,
       });
     }
+    const openPool = pool;
+    if (!openPool) throw new BadRequestException('Pool not available');
 
-    const pool = await this.store.getPool(poolId);
-    if (!pool || pool.status !== 'open')
-      throw new BadRequestException('Pool not available');
-    if (pool.seatsTaken >= pool.capacity)
-      throw new BadRequestException('Pool is full');
+    // Claim the seat before creating the ride, so the last seat cannot be sold twice.
+    const seat = await this.store.claimPoolSeat(openPool.id);
+    if (!seat) throw new BadRequestException('Pool is full');
 
-    const created = await this.create({
-      ...input,
-      along: true,
-      poolId: pool.id,
-      classId: input.classId || 'along',
-    });
-    const rideIds = [...pool.rideIds, created.ride.id];
-    await this.store.upsertPool({
-      id: pool.id,
-      city: pool.city,
-      classId: pool.classId,
-      driverId: pool.driverId,
-      capacity: pool.capacity,
-      pickupLabel: pool.pickupLabel,
-      dropoffLabel: pool.dropoffLabel,
-      pickupLat: pool.pickupLat ?? undefined,
-      pickupLng: pool.pickupLng ?? undefined,
-      dropLat: pool.dropLat ?? undefined,
-      dropLng: pool.dropLng ?? undefined,
-      scheduledAt: pool.scheduledAt ?? undefined,
-      createdAt: pool.createdAt,
-      seatsTaken: pool.seatsTaken + 1,
-      rideIds,
-      status: pool.seatsTaken + 1 >= pool.capacity ? 'full' : 'open',
-      updatedAt: Date.now(),
-    });
-    return { ...created, pool: await this.store.getPool(pool.id) };
+    let created;
+    try {
+      created = await this.create({
+        ...input,
+        along: true,
+        poolId: openPool.id,
+        classId: input.classId || 'along',
+      });
+    } catch (error) {
+      await this.store.releasePoolSeat(openPool.id);
+      throw error;
+    }
+    await this.store.appendRideToPool(openPool.id, created.ride.id);
+    return { ...created, pool: await this.store.getPool(openPool.id) };
   }
 
   listPools(city?: string) {

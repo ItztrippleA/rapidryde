@@ -1610,11 +1610,57 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       params.push(city);
       where += ` AND city = $${params.length}`;
     }
+    // A cabin nobody touched for 30 minutes is stale; do not offer it to joiners.
+    params.push(Date.now() - 30 * 60_000);
+    where += ` AND updated_at > $${params.length}`;
     const { rows } = await this.pool.query(
       `SELECT * FROM ride_pools ${where} ORDER BY updated_at DESC LIMIT 50`,
       params,
     );
     return rows.map((row) => this.mapPool(row));
+  }
+
+  /**
+   * Reserve one seat on an open pool atomically, so two riders cannot both take
+   * the last seat. Null when the pool is gone or already full.
+   */
+  async claimPoolSeat(poolId: string) {
+    const { rows } = await this.pool.query(
+      `UPDATE ride_pools
+          SET seats_taken = seats_taken + 1,
+              status = CASE WHEN seats_taken + 1 >= capacity THEN 'full' ELSE status END,
+              updated_at = $2
+        WHERE id = $1 AND status = 'open' AND seats_taken < capacity
+        RETURNING *`,
+      [poolId, Date.now()],
+    );
+    return rows[0] ? this.mapPool(rows[0]) : null;
+  }
+
+  /** Give a reserved seat back when the ride could not be created. */
+  async releasePoolSeat(poolId: string) {
+    const { rows } = await this.pool.query(
+      `UPDATE ride_pools
+          SET seats_taken = GREATEST(0, seats_taken - 1),
+              status = CASE
+                WHEN status = 'full' AND seats_taken - 1 < capacity THEN 'open'
+                ELSE status
+              END,
+              updated_at = $2
+        WHERE id = $1
+        RETURNING *`,
+      [poolId, Date.now()],
+    );
+    return rows[0] ? this.mapPool(rows[0]) : null;
+  }
+
+  async appendRideToPool(poolId: string, rideId: string) {
+    await this.pool.query(
+      `UPDATE ride_pools
+          SET ride_ids = ride_ids || to_jsonb($2::text), updated_at = $3
+        WHERE id = $1`,
+      [poolId, rideId, Date.now()],
+    );
   }
 
   private mapPool(row: QueryResultRow) {
