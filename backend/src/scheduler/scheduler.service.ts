@@ -63,6 +63,26 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       const due = await this.store.dueReminders(Date.now(), 40);
       for (const row of due) {
         try {
+          // Never email "free waiting ended" after the trip has already started.
+          if (
+            row.kind === 'waiting_warning' ||
+            row.kind === 'waiting_free_expired'
+          ) {
+            const rideId = row.rideId;
+            if (rideId) {
+              const ride = await this.store.getRide(rideId).catch(() => null);
+              const stillWaiting =
+                ride?.status === 'arrived' &&
+                Array.isArray(ride.waitingSessions) &&
+                ride.waitingSessions.some(
+                  (session) => session.status === 'active',
+                );
+              if (!stillWaiting) {
+                await this.store.markReminder(row.id, 'cancelled');
+                continue;
+              }
+            }
+          }
           await this.jobs.enqueue('notify.push', {
             userIds: row.userId ? [row.userId] : [],
             title: this.titleFor(row.kind),

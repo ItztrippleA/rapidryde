@@ -1732,6 +1732,27 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /** Drop pending wait-clock emails/pushes when the trip starts or waiting is cancelled. */
+  async cancelRemindersForRide(
+    rideId: string,
+    kinds?: string[],
+  ): Promise<number> {
+    if (!kinds?.length) {
+      const { rowCount } = await this.pool.query(
+        `UPDATE scheduled_reminders SET status = 'cancelled'
+         WHERE ride_id = $1 AND status = 'pending'`,
+        [rideId],
+      );
+      return rowCount || 0;
+    }
+    const { rowCount } = await this.pool.query(
+      `UPDATE scheduled_reminders SET status = 'cancelled'
+       WHERE ride_id = $1 AND status = 'pending' AND kind = ANY($2::text[])`,
+      [rideId, kinds],
+    );
+    return rowCount || 0;
+  }
+
   async listScheduledRides(before?: number, after?: number) {
     const rides = await this.listRides({ limit: 500 });
     return rides.filter((ride) => {

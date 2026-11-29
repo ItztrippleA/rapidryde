@@ -151,6 +151,7 @@ export class WaitingService {
     if (!active) {
       return {
         active: null,
+        rideStatus: ride.status,
         waitPerMinute: factors.waitPerMinute,
         freeWaitMinutes: factors.ops.freeWaitMinutes,
       };
@@ -166,12 +167,17 @@ export class WaitingService {
         chargeAmount,
         elapsedMinutes: Math.floor((now - active.arrivedAt) / 60_000),
       },
+      rideStatus: ride.status,
       waitPerMinute: factors.waitPerMinute,
       freeWaitMinutes: factors.ops.freeWaitMinutes,
     };
   }
 
-  async end(rideId: string, sessionId?: string) {
+  async end(
+    rideId: string,
+    sessionId?: string,
+    opts?: { silent?: boolean; reason?: 'trip_started' | 'manual' },
+  ) {
     const factors = await this.pricing.getFactors();
     const ride = await this.getRide(rideId);
     const session =
@@ -230,19 +236,37 @@ export class WaitingService {
     ride.updatedAt = now;
     await this.store.upsertRide(ride);
 
-    void this.jobs.enqueue('notify.push', {
-      userIds: [ride.customerId, ...(ride.driverId ? [ride.driverId] : [])],
-      title: 'Waiting ended',
-      body:
-        chargeAmount > 0
-          ? `Additional waiting: ${chargedMinutes} minutes. Additional charge: ₦${chargeAmount}.`
-          : 'Free waiting ended with no extra charge.',
-      data: {
-        rideId,
-        kind: 'waiting:completed',
-        sessionId: session.id,
-      },
-    });
+    // Stop pending free-wait warning/expiry emails once waiting is over.
+    await this.cancelWaitReminders(rideId, session.id);
+
+    const tripStarted = opts?.reason === 'trip_started' || opts?.silent;
+    if (!tripStarted) {
+      void this.jobs.enqueue('notify.push', {
+        userIds: [ride.customerId, ...(ride.driverId ? [ride.driverId] : [])],
+        title: 'Waiting ended',
+        body:
+          chargeAmount > 0
+            ? `Additional waiting: ${chargedMinutes} minutes. Additional charge: ₦${chargeAmount}.`
+            : 'Free waiting ended with no extra charge.',
+        data: {
+          rideId,
+          kind: 'waiting:completed',
+          sessionId: session.id,
+        },
+      });
+    } else if (chargeAmount > 0) {
+      // Trip started after free wait — only notify if a wait charge was added.
+      void this.jobs.enqueue('notify.push', {
+        userIds: [ride.customerId, ...(ride.driverId ? [ride.driverId] : [])],
+        title: 'Waiting charge added',
+        body: `Additional waiting: ${chargedMinutes} minutes. Additional charge: ₦${chargeAmount}.`,
+        data: {
+          rideId,
+          kind: 'waiting:completed',
+          sessionId: session.id,
+        },
+      });
+    }
 
     return { ride, session };
   }
@@ -266,15 +290,29 @@ export class WaitingService {
   async cancelOpen(rideId: string) {
     const ride = await this.getRide(rideId);
     const now = Date.now();
+    const closedIds: string[] = [];
     let changed = false;
     ride.waitingSessions = ride.waitingSessions.map((session) => {
       if (session.status !== 'active') return session;
       changed = true;
+      closedIds.push(session.id);
       return { ...session, status: 'cancelled', closedAt: now };
     });
     if (!changed) return ride;
     ride.updatedAt = now;
     await this.store.upsertRide(ride);
+    for (const sessionId of closedIds) {
+      await this.cancelWaitReminders(rideId, sessionId);
+    }
     return ride;
+  }
+
+  private async cancelWaitReminders(rideId: string, sessionId: string) {
+    await this.store.markReminder(`wait_warn_${sessionId}`, 'cancelled');
+    await this.store.markReminder(`wait_expire_${sessionId}`, 'cancelled');
+    await this.store.cancelRemindersForRide(rideId, [
+      'waiting_warning',
+      'waiting_free_expired',
+    ]);
   }
 }

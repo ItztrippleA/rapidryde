@@ -1077,7 +1077,12 @@ export class RidesService {
     }
     if (status === 'on_trip') {
       try {
-        const ended = await this.waiting.end(id);
+        // Close pickup wait without sending "free waiting ended" mail/push —
+        // the trip has started; cancel pending wait reminders too.
+        const ended = await this.waiting.end(id, undefined, {
+          reason: 'trip_started',
+          silent: true,
+        });
         next.fare = ended.ride.fare;
         next.earnings = ended.ride.earnings;
         next.charges = ended.ride.charges;
