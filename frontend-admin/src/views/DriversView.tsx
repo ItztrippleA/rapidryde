@@ -175,6 +175,8 @@ export function DriversView() {
   const [creating, setCreating] = useState(false);
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [approveId, setApproveId] = useState<string | null>(null);
+  const [liveDraft, setLiveDraft] = useState<AppRow | null>(null);
+  const [savingLive, setSavingLive] = useState(false);
 
   const openDriver = useCallback(async (row: AppRow) => {
     setSelected(row);
@@ -268,6 +270,63 @@ export function DriversView() {
       setDeciding(false);
     }
   }
+
+  async function saveLiveDraft() {
+    if (!liveDraft || !edit) return;
+    setSavingLive(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      const next = await api<AppRow>(`/admin/drivers/${liveDraft.id}`, {
+        method: "PUT",
+        token,
+        body: JSON.stringify({
+          email: liveDraft.email,
+          phone: liveDraft.phone,
+          city: liveDraft.city,
+          accountStatus: liveDraft.accountStatus,
+          applicationStatus: liveDraft.applicationStatus,
+          profile: liveDraft.profile,
+          identity: liveDraft.identity,
+          licence: liveDraft.licence,
+          vehicle: liveDraft.vehicle,
+          inspection: liveDraft.inspection,
+          bank: liveDraft.bank,
+          emergency: liveDraft.emergency,
+        }),
+      });
+      setRows((current) => current.map((row) => (row.id === next.id ? next : row)));
+      setSelected(next);
+      setLiveDraft(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save driver.");
+    } finally {
+      setSavingLive(false);
+    }
+  }
+
+  const patchLive = <K extends keyof AppRow>(key: K, value: AppRow[K]) =>
+    setLiveDraft((current) => (current ? { ...current, [key]: value } : current));
+  const patchLiveProfile = (partial: Partial<AppRow["profile"]>) =>
+    setLiveDraft((current) =>
+      current ? { ...current, profile: { ...current.profile, ...partial } } : current,
+    );
+  const patchLiveVehicle = (partial: Partial<AppRow["vehicle"]>) =>
+    setLiveDraft((current) =>
+      current ? { ...current, vehicle: { ...current.vehicle, ...partial } } : current,
+    );
+  const patchLiveLicence = (partial: Partial<AppRow["licence"]>) =>
+    setLiveDraft((current) =>
+      current ? { ...current, licence: { ...current.licence, ...partial } } : current,
+    );
+  const patchLiveBank = (partial: Partial<AppRow["bank"]>) =>
+    setLiveDraft((current) =>
+      current ? { ...current, bank: { ...current.bank, ...partial } } : current,
+    );
+  const patchLiveEmergency = (partial: Partial<AppRow["emergency"]>) =>
+    setLiveDraft((current) =>
+      current ? { ...current, emergency: { ...current.emergency, ...partial } } : current,
+    );
 
   if (live) {
     return (
@@ -490,6 +549,17 @@ export function DriversView() {
               <DetailLine label="Submitted" value={when(selected.submittedAt)} />
               <DetailLine label="Updated" value={when(selected.updatedAt)} />
 
+              {edit ? (
+                <Button
+                  variant="outlined"
+                  sx={{ mt: 1.5 }}
+                  onClick={() => setLiveDraft(structuredClone(selected))}
+                  fullWidth
+                >
+                  Edit all details
+                </Button>
+              ) : null}
+
               <Section>RIDE HISTORY</Section>
               {ridesLoading ? (
                 <Typography color="text.secondary" sx={{ fontSize: 13 }}>
@@ -547,6 +617,109 @@ export function DriversView() {
                   </Button>
                 </Box>
               ) : null}
+            </>
+          ) : null}
+        </Editor>
+        <Editor
+          open={Boolean(liveDraft)}
+          title={liveDraft ? `Edit · ${liveDraft.name}` : "Edit driver"}
+          saveLabel={savingLive ? "Saving…" : "Save changes"}
+          onClose={() => setLiveDraft(null)}
+          onSave={() => void saveLiveDraft()}
+        >
+          {liveDraft ? (
+            <>
+              <TextField label="Phone" value={liveDraft.phone} onChange={(event) => patchLive("phone", event.target.value)} />
+              <TextField label="Email" value={liveDraft.email} onChange={(event) => patchLive("email", event.target.value)} />
+              <TextField select label="City" value={liveDraft.city} onChange={(event) => patchLive("city", event.target.value)}>
+                <MenuItem value="abuja">Abuja</MenuItem>
+                <MenuItem value="lagos">Lagos</MenuItem>
+              </TextField>
+              <TextField
+                select
+                label="Account status"
+                value={liveDraft.accountStatus}
+                onChange={(event) => patchLive("accountStatus", event.target.value)}
+              >
+                <MenuItem value="active">Active</MenuItem>
+                <MenuItem value="pending">Pending</MenuItem>
+                <MenuItem value="under_review">Under review</MenuItem>
+                <MenuItem value="suspended">Suspended</MenuItem>
+                <MenuItem value="closed">Closed</MenuItem>
+              </TextField>
+              <TextField
+                select
+                label="Application status"
+                value={liveDraft.applicationStatus}
+                onChange={(event) => patchLive("applicationStatus", event.target.value)}
+              >
+                <MenuItem value="draft">Draft</MenuItem>
+                <MenuItem value="under_review">Under review</MenuItem>
+                <MenuItem value="approved">Approved</MenuItem>
+                <MenuItem value="rejected">Rejected</MenuItem>
+              </TextField>
+              <Section>PERSONAL</Section>
+              <TextField label="First name" value={liveDraft.profile.firstName} onChange={(event) => patchLiveProfile({ firstName: event.target.value })} />
+              <TextField label="Middle name" value={liveDraft.profile.middleName} onChange={(event) => patchLiveProfile({ middleName: event.target.value })} />
+              <TextField label="Last name" value={liveDraft.profile.lastName} onChange={(event) => patchLiveProfile({ lastName: event.target.value })} />
+              <TextField label="Date of birth" type="date" value={liveDraft.profile.dob} onChange={(event) => patchLiveProfile({ dob: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+              <TextField select label="Gender" value={liveDraft.profile.gender} onChange={(event) => patchLiveProfile({ gender: event.target.value })}>
+                <MenuItem value="">Not set</MenuItem>
+                <MenuItem value="Female">Female</MenuItem>
+                <MenuItem value="Male">Male</MenuItem>
+                <MenuItem value="Prefer not to say">Prefer not to say</MenuItem>
+              </TextField>
+              <TextField label="Address" value={liveDraft.profile.address} onChange={(event) => patchLiveProfile({ address: event.target.value })} />
+              <TextField label="State" value={liveDraft.profile.state} onChange={(event) => patchLiveProfile({ state: event.target.value })} />
+              <TextField label="LGA" value={liveDraft.profile.lga} onChange={(event) => patchLiveProfile({ lga: event.target.value })} />
+              <Section>LICENCE</Section>
+              <TextField label="Licence number" value={liveDraft.licence.number} onChange={(event) => patchLiveLicence({ number: event.target.value })} />
+              <TextField label="Licence expiry" type="date" value={liveDraft.licence.expiry} onChange={(event) => patchLiveLicence({ expiry: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+              <TextField select label="Licence status" value={liveDraft.licence.status} onChange={(event) => patchLiveLicence({ status: event.target.value })}>
+                <MenuItem value="missing">Missing</MenuItem>
+                <MenuItem value="pending">Pending</MenuItem>
+                <MenuItem value="approved">Approved</MenuItem>
+                <MenuItem value="rejected">Rejected</MenuItem>
+              </TextField>
+              <Section>VEHICLE</Section>
+              <TextField label="Make" value={liveDraft.vehicle.make} onChange={(event) => patchLiveVehicle({ make: event.target.value })} />
+              <TextField label="Model" value={liveDraft.vehicle.model} onChange={(event) => patchLiveVehicle({ model: event.target.value })} />
+              <TextField label="Year" value={liveDraft.vehicle.year} onChange={(event) => patchLiveVehicle({ year: event.target.value.replace(/\D/g, "").slice(0, 4) })} />
+              <TextField label="Colour" value={liveDraft.vehicle.colour} onChange={(event) => patchLiveVehicle({ colour: event.target.value })} />
+              <TextField label="Plate" value={liveDraft.vehicle.plate} onChange={(event) => patchLiveVehicle({ plate: event.target.value })} />
+              <TextField select label="Category" value={liveDraft.vehicle.category || "Sedan"} onChange={(event) => patchLiveVehicle({ category: event.target.value })}>
+                {["Sedan", "SUV", "Hatchback", "Premium", "Keke"].map((item) => (
+                  <MenuItem key={item} value={item}>
+                    {item}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField select label="Fuel type" value={liveDraft.vehicle.fuelType || ""} onChange={(event) => patchLiveVehicle({ fuelType: event.target.value })}>
+                <MenuItem value="">Not set</MenuItem>
+                <MenuItem value="CNG">CNG</MenuItem>
+                <MenuItem value="Fuel">Fuel</MenuItem>
+              </TextField>
+              <TextField
+                select
+                label="Ride class"
+                value={liveDraft.vehicle.classId || "ryde"}
+                onChange={(event) => patchLiveVehicle({ classId: event.target.value })}
+                helperText="Override the class derived from year / fuel / category."
+              >
+                {classes.map((item) => (
+                  <MenuItem key={item.id} value={item.id}>
+                    {item.label}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField label="Insurance expiry" type="date" value={liveDraft.vehicle.insuranceExpiry} onChange={(event) => patchLiveVehicle({ insuranceExpiry: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+              <Section>BANK</Section>
+              <TextField label="Bank" value={liveDraft.bank.bankName} onChange={(event) => patchLiveBank({ bankName: event.target.value })} />
+              <TextField label="Account (last 4)" value={liveDraft.bank.maskedAccount} onChange={(event) => patchLiveBank({ maskedAccount: event.target.value })} />
+              <Section>EMERGENCY</Section>
+              <TextField label="Name" value={liveDraft.emergency.name} onChange={(event) => patchLiveEmergency({ name: event.target.value })} />
+              <TextField label="Relationship" value={liveDraft.emergency.relationship} onChange={(event) => patchLiveEmergency({ relationship: event.target.value })} />
+              <TextField label="Phone" value={liveDraft.emergency.phone} onChange={(event) => patchLiveEmergency({ phone: event.target.value })} />
             </>
           ) : null}
         </Editor>
@@ -734,7 +907,7 @@ export function DriversView() {
               onChange={(event) => patchProfile({ year: event.target.value.replace(/\D/g, "").slice(0, 4) })}
             />
             <TextField select label="Category" value={draft.profile?.category || "Sedan"} onChange={(event) => patchProfile({ category: event.target.value })}>
-              {["Sedan", "SUV", "Hatchback", "Premium"].map((item) => (
+              {["Sedan", "SUV", "Hatchback", "Premium", "Keke"].map((item) => (
                 <MenuItem key={item} value={item}>
                   {item}
                 </MenuItem>

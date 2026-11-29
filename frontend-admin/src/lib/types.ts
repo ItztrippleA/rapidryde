@@ -183,6 +183,24 @@ export interface Delivery {
   note: string;
 }
 
+/** Segment filters — null means no filter on that axis. */
+export interface PromoRules {
+  minTrips?: number | null;
+  maxTrips?: number | null;
+  minRating?: number | null;
+  maxRating?: number | null;
+  minDaysSinceLastTrip?: number | null;
+  maxDaysSinceLastTrip?: number | null;
+  minAccountAgeDays?: number | null;
+  maxAccountAgeDays?: number | null;
+  minDaysSinceLastPromoUse?: number | null;
+  maxUsesPerUser?: number | null;
+  birthdayWithinDays?: number | null;
+  /** First completed trip only — company funds discount; driver paid on gross. */
+  firstTripOnly?: boolean | null;
+  cities?: string[];
+}
+
 export interface Promo {
   id: string;
   code: string;
@@ -196,6 +214,7 @@ export interface Promo {
   uses: number;
   maxUses: number;
   expires: string;
+  rules?: PromoRules;
 }
 
 export interface NoticeTemplate {

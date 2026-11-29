@@ -64,27 +64,44 @@ export function EmailImageInsert({
     setNote(`Inserted ${align}-aligned image.`);
   }
 
-  function onFile(file: File | undefined) {
+  async function onFile(file: File | undefined) {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       setNote("Pick an image file.");
       return;
     }
-    if (file.size > 1_200_000) {
-      setNote("Keep uploads under ~1.2 MB for email size.");
+    if (file.size > 4_000_000) {
+      setNote("Keep uploads under ~4 MB.");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const data = String(reader.result || "");
-      if (!data.startsWith("data:image/")) {
-        setNote("Could not read that file.");
+    setNote("Uploading to Cloudinary…");
+    try {
+      const { uploadImageFile } = await import("@/lib/cloudinary");
+      const url = await uploadImageFile(file, "admin");
+      setSrc(url);
+      setNote("Uploaded to Cloudinary.");
+    } catch (error) {
+      // Offline / misconfigured API — keep a local data URL so the desk can still draft.
+      if (file.size > 1_200_000) {
+        setNote(error instanceof Error ? error.message : "Upload failed. Keep under ~1.2 MB for a local insert.");
         return;
       }
-      setSrc(data);
-      setNote("Local image loaded. Prefer a hosted URL for live sends.");
-    };
-    reader.readAsDataURL(file);
+      const reader = new FileReader();
+      reader.onload = () => {
+        const data = String(reader.result || "");
+        if (!data.startsWith("data:image/")) {
+          setNote("Could not read that file.");
+          return;
+        }
+        setSrc(data);
+        setNote(
+          error instanceof Error
+            ? `${error.message} Using a local image for now.`
+            : "Local image loaded. Prefer Cloudinary for live sends.",
+        );
+      };
+      reader.readAsDataURL(file);
+    }
   }
 
   return (
@@ -152,7 +169,7 @@ export function EmailImageInsert({
           type="file"
           accept="image/*"
           hidden
-          onChange={(event: React.ChangeEvent<HTMLInputElement>) => onFile(event.target.files?.[0])}
+          onChange={(event: React.ChangeEvent<HTMLInputElement>) => void onFile(event.target.files?.[0])}
         />
       </Box>
       {src ? (

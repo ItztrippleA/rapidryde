@@ -49,13 +49,36 @@ export type SessionRow = {
   customerId?: string;
   driverId?: string | null;
   plannedKm?: number;
+  plannedMinutes?: number;
+  actualKm?: number | null;
+  actualMinutes?: number | null;
   fare: number;
   quoted?: number;
+  grossFare?: number;
+  promoDiscount?: number;
+  promoCode?: string;
   earnings?: number;
   payment?: string;
+  note?: string;
   driverLocation?: { latitude: number; longitude: number; at?: number } | null;
   customerLocation?: { latitude: number; longitude: number; at?: number } | null;
-  statusHistory?: Array<{ status: string; at: number; note?: string }>;
+  statusHistory?: Array<{
+    status: string;
+    at: number;
+    by?: string;
+    note?: string;
+  }>;
+  locationTrail?: Array<{
+    role: string;
+    latitude: number;
+    longitude: number;
+    at: number;
+  }>;
+  startedAt?: number;
+  assignedAt?: number | null;
+  arrivedAt?: number | null;
+  onboardAt?: number | null;
+  endedAt?: number | null;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -83,9 +106,61 @@ export function labelOf(place: SessionRow["pickup"]) {
   return typeof place === "string" ? place : place?.label || "";
 }
 
-export function whenOf(ride: Pick<SessionRow, "createdAt">) {
-  if (!ride.createdAt) return "—";
-  return new Date(ride.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+export function whenOf(ride: Pick<SessionRow, "createdAt" | "startedAt">) {
+  const at = ride.createdAt || ride.startedAt;
+  if (!at) return "—";
+  return new Date(at).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function formatElapsed(ms: number) {
+  const totalMin = Math.max(0, Math.round(ms / 60_000));
+  if (totalMin < 60) return `${totalMin} min`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+export function stamp(at?: number | null) {
+  if (!at) return "—";
+  return new Date(at).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Parse cancel forensics for desk / customer history. */
+export function cancelForensics(ride: SessionRow) {
+  if (ride.status !== "cancelled" && !ride.statusHistory?.some((e) => e.status === "cancelled")) {
+    return null;
+  }
+  const history = ride.statusHistory || [];
+  const cancelIndex = [...history].map((e, i) => ({ e, i })).reverse().find(({ e }) => e.status === "cancelled")?.i;
+  const cancelEvent = cancelIndex != null ? history[cancelIndex] : undefined;
+  const priorEvent = cancelIndex != null && cancelIndex > 0 ? history[cancelIndex - 1] : undefined;
+  const endAt = ride.endedAt || cancelEvent?.at || ride.updatedAt || Date.now();
+  const intoTripMs = ride.onboardAt ? endAt - ride.onboardAt : null;
+  const afterAssignMs = ride.assignedAt ? endAt - ride.assignedAt : null;
+  const afterRequestMs = (ride.startedAt || ride.createdAt) ? endAt - (ride.startedAt || ride.createdAt || endAt) : null;
+  const lastTrail = ride.locationTrail?.length
+    ? ride.locationTrail[ride.locationTrail.length - 1]
+    : null;
+  const cancelLoc =
+    ride.driverLocation ||
+    ride.customerLocation ||
+    (lastTrail
+      ? { latitude: lastTrail.latitude, longitude: lastTrail.longitude, at: lastTrail.at }
+      : null);
+  return {
+    by: cancelEvent?.by || "unknown",
+    at: cancelEvent?.at || ride.endedAt || null,
+    reason: cancelEvent?.note || ride.note || "No reason recorded",
+    afterStatus: priorEvent?.status || "unknown",
+    intoTrip: intoTripMs != null && intoTripMs >= 0 ? formatElapsed(intoTripMs) : null,
+    afterAssign: afterAssignMs != null && afterAssignMs >= 0 ? formatElapsed(afterAssignMs) : null,
+    afterRequest: afterRequestMs != null && afterRequestMs >= 0 ? formatElapsed(afterRequestMs) : null,
+    actualKm: ride.actualKm ?? null,
+    actualMinutes: ride.actualMinutes ?? null,
+    location: cancelLoc,
+    pickup: labelOf(ride.pickup),
+    dropoff: labelOf(ride.dropoff),
+  };
 }
 
 function statusTone(status: string): "ok" | "warn" | "hot" | "off" {
@@ -193,9 +268,26 @@ export function RideDetailDialog({
                 {whenOf(ride)} · {ride.city || "abuja"} · {ride.classLabel || ride.classId || "—"}
               </Typography>
               <Typography sx={{ fontSize: 14 }}>
-                Payment {ride.payment || "cash"} · Quoted {naira(ride.quoted || ride.fare)} · Fare {naira(ride.fare)}
+                Payment {ride.payment || "cash"} · Quoted {naira(ride.quoted || ride.fare)} · Customer paid{" "}
+                {naira(ride.fare)}
+                {ride.grossFare != null && ride.grossFare !== ride.fare
+                  ? ` · Gross ${naira(ride.grossFare)}`
+                  : ""}
                 {ride.earnings != null ? ` · Driver earnings ${naira(ride.earnings)}` : ""}
-                {ride.plannedKm != null ? ` · ${ride.plannedKm} km` : ""}
+              </Typography>
+              {ride.promoCode ? (
+                <Typography sx={{ fontSize: 14 }}>
+                  Promo <strong>{ride.promoCode}</strong>
+                  {ride.promoDiscount
+                    ? ` · company subsidy ${naira(ride.promoDiscount)} (driver paid on gross)`
+                    : ""}
+                </Typography>
+              ) : null}
+              <Typography sx={{ fontSize: 14 }}>
+                Planned {ride.plannedKm ?? 0} km
+                {ride.plannedMinutes != null ? ` · ${ride.plannedMinutes} min` : ""}
+                {ride.actualKm != null ? ` · Actual ${ride.actualKm} km` : ""}
+                {ride.actualMinutes != null ? ` · ${ride.actualMinutes} min on trip` : ""}
               </Typography>
               <Box>
                 <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>People</Typography>
@@ -207,6 +299,56 @@ export function RideDetailDialog({
                   {ride.driver?.phone ? ` (${ride.driver.phone})` : ride.driverId ? ` (${ride.driverId})` : ""}
                 </Typography>
               </Box>
+              {(() => {
+                const cancel = cancelForensics(ride);
+                if (!cancel) return null;
+                return (
+                  <Box
+                    sx={{
+                      p: 1.4,
+                      borderRadius: "10px",
+                      border: "1px solid",
+                      borderColor: "error.light",
+                      bgcolor: "error.50",
+                      display: "grid",
+                      gap: 0.5,
+                    }}
+                  >
+                    <Typography sx={{ fontWeight: 800, fontSize: 13, color: "error.dark" }}>
+                      Cancellation
+                    </Typography>
+                    <Typography sx={{ fontSize: 14 }}>
+                      By {titleCase(cancel.by)} · after {titleCase(cancel.afterStatus)}
+                      {cancel.at ? ` · ${stamp(cancel.at)}` : ""}
+                    </Typography>
+                    {cancel.intoTrip ? (
+                      <Typography sx={{ fontSize: 14 }}>{cancel.intoTrip} into the trip</Typography>
+                    ) : cancel.afterAssign ? (
+                      <Typography sx={{ fontSize: 14 }}>{cancel.afterAssign} after driver assigned</Typography>
+                    ) : cancel.afterRequest ? (
+                      <Typography sx={{ fontSize: 14 }}>{cancel.afterRequest} after request</Typography>
+                    ) : null}
+                    <Typography sx={{ fontSize: 14 }}>
+                      Distance covered{" "}
+                      {cancel.actualKm != null ? `${cancel.actualKm} km` : "not recorded"}
+                      {cancel.actualMinutes != null ? ` · ${cancel.actualMinutes} min` : ""}
+                    </Typography>
+                    <Typography sx={{ fontSize: 14, whiteSpace: "pre-wrap" }}>
+                      Reason: {cancel.reason}
+                    </Typography>
+                    {cancel.location ? (
+                      <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+                        Last location {cancel.location.latitude.toFixed(5)},{" "}
+                        {cancel.location.longitude.toFixed(5)}
+                        {cancel.location.at ? ` · ${stamp(cancel.location.at)}` : ""}
+                      </Typography>
+                    ) : null}
+                    <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+                      Route {cancel.pickup} → {cancel.dropoff}
+                    </Typography>
+                  </Box>
+                );
+              })()}
               {alongRide ? (
                 <Box>
                   <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.4 }}>
@@ -268,14 +410,52 @@ export function RideDetailDialog({
                   {ride.customerLocation.longitude.toFixed(4)}
                 </Typography>
               ) : null}
+              <Box>
+                <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>Timeline stamps</Typography>
+                <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+                  Requested {stamp(ride.startedAt || ride.createdAt)}
+                  {ride.assignedAt ? ` · Assigned ${stamp(ride.assignedAt)}` : ""}
+                  {ride.arrivedAt ? ` · Arrived ${stamp(ride.arrivedAt)}` : ""}
+                  {ride.onboardAt ? ` · On trip ${stamp(ride.onboardAt)}` : ""}
+                  {ride.endedAt ? ` · Ended ${stamp(ride.endedAt)}` : ""}
+                </Typography>
+              </Box>
+              {ride.note ? (
+                <Box>
+                  <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>Notes</Typography>
+                  <Typography sx={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{ride.note}</Typography>
+                </Box>
+              ) : null}
               {ride.statusHistory?.length ? (
                 <Box>
                   <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.6 }}>Status history</Typography>
-                  <Box sx={{ display: "grid", gap: 0.4 }}>
+                  <Box sx={{ display: "grid", gap: 0.6 }}>
                     {ride.statusHistory.map((event, index) => (
-                      <Typography key={`${event.at}-${index}`} color="text.secondary" sx={{ fontSize: 13 }}>
-                        {new Date(event.at).toLocaleString()} · {event.status}
-                        {event.note ? ` · ${event.note}` : ""}
+                      <Box key={`${event.at}-${index}`}>
+                        <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
+                          {stamp(event.at)} · {titleCase(event.status)}
+                          {event.by ? ` · by ${titleCase(event.by)}` : ""}
+                        </Typography>
+                        {event.note ? (
+                          <Typography color="text.secondary" sx={{ fontSize: 12, whiteSpace: "pre-wrap" }}>
+                            {event.note}
+                          </Typography>
+                        ) : null}
+                      </Box>
+                    ))}
+                  </Box>
+                </Box>
+              ) : null}
+              {ride.locationTrail?.length ? (
+                <Box>
+                  <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.6 }}>
+                    Location trail ({ride.locationTrail.length})
+                  </Typography>
+                  <Box sx={{ display: "grid", gap: 0.3, maxHeight: 140, overflow: "auto" }}>
+                    {ride.locationTrail.slice(-12).map((ping, index) => (
+                      <Typography key={`${ping.at}-${index}`} color="text.secondary" sx={{ fontSize: 12 }}>
+                        {stamp(ping.at)} · {titleCase(ping.role)} · {ping.latitude.toFixed(5)},{" "}
+                        {ping.longitude.toFixed(5)}
                       </Typography>
                     ))}
                   </Box>
@@ -404,7 +584,7 @@ export function RidesView() {
               <TableCell>Route</TableCell>
               <TableCell>People</TableCell>
               <TableCell>Distance</TableCell>
-              <TableCell>Fare</TableCell>
+              <TableCell>Fare / promo</TableCell>
               <TableCell>Status</TableCell>
             </TableRow>
           </TableHead>
@@ -443,10 +623,29 @@ export function RidesView() {
                     {ride.customer?.name || ride.customerId}
                     <Box sx={{ color: "text.secondary", fontSize: 12 }}>{ride.driver?.name || "Unassigned"}</Box>
                   </TableCell>
-                  <TableCell>{ride.plannedKm ?? 0} km</TableCell>
-                  <TableCell>{naira(ride.fare)}</TableCell>
+                  <TableCell>
+                    {ride.actualKm != null ? `${ride.actualKm} km` : `${ride.plannedKm ?? 0} km`}
+                    {ride.status === "cancelled" && ride.actualKm != null ? (
+                      <Box sx={{ color: "text.secondary", fontSize: 11 }}>covered</Box>
+                    ) : null}
+                  </TableCell>
+                  <TableCell>
+                    {naira(ride.fare)}
+                    {ride.promoCode ? (
+                      <Box sx={{ color: "text.secondary", fontSize: 11 }}>
+                        {ride.promoCode}
+                        {ride.promoDiscount ? ` −${naira(ride.promoDiscount)}` : ""}
+                      </Box>
+                    ) : null}
+                  </TableCell>
                   <TableCell>
                     <Pill tone={statusTone(ride.status)}>{titleCase(ride.status)}</Pill>
+                    {ride.status === "cancelled" ? (
+                      <Box sx={{ color: "text.secondary", fontSize: 11, mt: 0.3, maxWidth: 160 }}>
+                        {(cancelForensics(ride)?.reason || "").slice(0, 72)}
+                        {(cancelForensics(ride)?.reason || "").length > 72 ? "…" : ""}
+                      </Box>
+                    ) : null}
                   </TableCell>
                 </TableRow>
               ))

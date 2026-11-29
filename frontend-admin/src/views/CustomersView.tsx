@@ -6,13 +6,14 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
 import IconButton from "@mui/material/IconButton";
+import MenuItem from "@mui/material/MenuItem";
 import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSession } from "@/components/access/Gate";
-import { PageHeader, Pill } from "@/components/ui/Chrome";
+import { useEdit, useSession } from "@/components/access/Gate";
+import { Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { cityLabel, naira, titleCase } from "@/lib/format";
 import { labelOf, RideDetailDialog, type SessionRow, whenOf } from "@/views/RidesView";
@@ -24,6 +25,14 @@ type CustomerRow = {
   phone: string;
   email: string;
   city: string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  dob?: string;
+  gender?: string;
+  address?: string;
+  state?: string;
+  lga?: string;
   ninStatus: string;
   identityStatus?: string;
   maskedNin?: string | null;
@@ -59,6 +68,7 @@ function DetailLine({ label, value }: { label: string; value?: string | number |
 
 export function CustomersView() {
   const router = useRouter();
+  const edit = useEdit();
   const { canView } = useSession();
   const canChat = canView("support");
   const [rows, setRows] = useState<CustomerRow[]>([]);
@@ -70,6 +80,8 @@ export function CustomersView() {
   const [ridesLoading, setRidesLoading] = useState(false);
   const [rideDetail, setRideDetail] = useState<SessionRow | null>(null);
   const [openingChatId, setOpeningChatId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<CustomerRow | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const openChat = useCallback(
     async (customer: CustomerRow) => {
@@ -171,6 +183,45 @@ export function CustomersView() {
 
   const walletTotal = rows.reduce((sum, customer) => sum + (customer.wallet || 0), 0);
   const spendTotal = rows.reduce((sum, customer) => sum + (customer.rideSpend || 0), 0);
+
+  async function saveCustomer() {
+    if (!draft || !edit) return;
+    setSaving(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      const next = await api<CustomerRow>(`/admin/customers/${draft.id}`, {
+        method: "PUT",
+        token,
+        body: JSON.stringify({
+          firstName: draft.firstName,
+          middleName: draft.middleName,
+          lastName: draft.lastName,
+          email: draft.email,
+          phone: draft.phone,
+          city: draft.city,
+          state: draft.state,
+          lga: draft.lga,
+          address: draft.address,
+          dob: draft.dob,
+          gender: draft.gender,
+          status: draft.status,
+          identityStatus: draft.identityStatus,
+          maskedNin: draft.maskedNin,
+        }),
+      });
+      setRows((current) => current.map((row) => (row.id === next.id ? next : row)));
+      setSelectedId(next.id);
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save customer.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const patchDraft = (partial: Partial<CustomerRow>) =>
+    setDraft((current) => (current ? { ...current, ...partial } : current));
 
   return (
     <Box>
@@ -332,6 +383,24 @@ export function CustomersView() {
                 <Pill tone={selected.ninStatus === "verified" ? "ok" : selected.ninStatus === "failed" ? "hot" : "warn"}>
                   NIN {selected.identityStatus || selected.ninStatus}
                 </Pill>
+                {edit ? (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={() =>
+                      setDraft({
+                        ...selected,
+                        firstName: selected.firstName || selected.name.split(" ")[0] || "",
+                        lastName:
+                          selected.lastName ||
+                          selected.name.split(" ").slice(1).join(" ") ||
+                          "",
+                      })
+                    }
+                  >
+                    Edit
+                  </Button>
+                ) : null}
                 {canChat ? (
                   <Button
                     size="small"
@@ -350,6 +419,10 @@ export function CustomersView() {
               <Box sx={{ flex: 1, overflow: "auto", p: 2, display: "grid", alignContent: "start", gap: 1.2 }}>
                 <DetailLine label="Code" value={selected.code} />
                 <DetailLine label="City" value={placeLabel(selected.city)} />
+                <DetailLine label="Address" value={selected.address} />
+                <DetailLine label="State / LGA" value={[selected.state, selected.lga].filter(Boolean).join(" · ")} />
+                <DetailLine label="DOB" value={selected.dob} />
+                <DetailLine label="Gender" value={selected.gender} />
                 <DetailLine label="Joined" value={selected.joined} />
                 <DetailLine label="Rating" value={selected.rating} />
                 <DetailLine label="Trips" value={selected.trips} />
@@ -417,6 +490,55 @@ export function CustomersView() {
         </Box>
       </Box>
 
+      <Editor
+        open={Boolean(draft)}
+        title={draft ? `Edit · ${draft.name}` : "Edit customer"}
+        saveLabel={saving ? "Saving…" : "Save changes"}
+        onClose={() => setDraft(null)}
+        onSave={() => void saveCustomer()}
+      >
+        {draft ? (
+          <>
+            <TextField label="First name" value={draft.firstName || ""} onChange={(event) => patchDraft({ firstName: event.target.value })} />
+            <TextField label="Middle name" value={draft.middleName || ""} onChange={(event) => patchDraft({ middleName: event.target.value })} />
+            <TextField label="Last name" value={draft.lastName || ""} onChange={(event) => patchDraft({ lastName: event.target.value })} />
+            <TextField label="Phone" value={draft.phone} onChange={(event) => patchDraft({ phone: event.target.value })} />
+            <TextField label="Email" value={draft.email} onChange={(event) => patchDraft({ email: event.target.value })} />
+            <TextField select label="City" value={draft.city} onChange={(event) => patchDraft({ city: event.target.value })}>
+              <MenuItem value="abuja">Abuja</MenuItem>
+              <MenuItem value="lagos">Lagos</MenuItem>
+            </TextField>
+            <TextField label="Address" value={draft.address || ""} onChange={(event) => patchDraft({ address: event.target.value })} />
+            <TextField label="State" value={draft.state || ""} onChange={(event) => patchDraft({ state: event.target.value })} />
+            <TextField label="LGA" value={draft.lga || ""} onChange={(event) => patchDraft({ lga: event.target.value })} />
+            <TextField label="Date of birth" type="date" value={draft.dob || ""} onChange={(event) => patchDraft({ dob: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+            <TextField select label="Gender" value={draft.gender || ""} onChange={(event) => patchDraft({ gender: event.target.value })}>
+              <MenuItem value="">Not set</MenuItem>
+              <MenuItem value="Female">Female</MenuItem>
+              <MenuItem value="Male">Male</MenuItem>
+              <MenuItem value="Prefer not to say">Prefer not to say</MenuItem>
+            </TextField>
+            <TextField select label="Account status" value={draft.status} onChange={(event) => patchDraft({ status: event.target.value })}>
+              <MenuItem value="active">Active</MenuItem>
+              <MenuItem value="pending">Pending</MenuItem>
+              <MenuItem value="suspended">Suspended</MenuItem>
+              <MenuItem value="closed">Closed</MenuItem>
+            </TextField>
+            <TextField
+              select
+              label="Identity status"
+              value={draft.identityStatus || "missing"}
+              onChange={(event) => patchDraft({ identityStatus: event.target.value })}
+            >
+              <MenuItem value="missing">Missing</MenuItem>
+              <MenuItem value="pending">Pending</MenuItem>
+              <MenuItem value="approved">Approved</MenuItem>
+              <MenuItem value="rejected">Rejected</MenuItem>
+            </TextField>
+            <TextField label="Masked NIN" value={draft.maskedNin || ""} onChange={(event) => patchDraft({ maskedNin: event.target.value })} />
+          </>
+        ) : null}
+      </Editor>
       <RideDetailDialog
         ride={rideDetail}
         onClose={() => setRideDetail(null)}
