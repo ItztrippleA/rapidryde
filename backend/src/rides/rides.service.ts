@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { DriversService } from '../drivers/drivers.service';
 import { alongDestination, kmBetween } from '../lib/geo';
+import { driverServesClass } from '../lib/vehicle-class';
 import { PricingService } from '../pricing/pricing.service';
 import { JobsService } from '../queue/jobs.service';
 import { RoutingService } from '../routing/routing.service';
@@ -47,8 +48,11 @@ function vehicleBits(vehicle: Record<string, unknown> | null | undefined) {
   const model = String(vehicle?.model || '').trim();
   const colour = String(vehicle?.colour || vehicle?.color || '').trim();
   const plate = String(vehicle?.plate || '').trim();
+  const classId = String(vehicle?.classId || vehicle?.class || 'ryde')
+    .trim()
+    .toLowerCase();
   const label = [make, model].filter(Boolean).join(' ') || 'Car';
-  return { label, colour: colour || 'Car', plate };
+  return { label, colour: colour || 'Car', plate, classId };
 }
 
 export type CreateRideInput = {
@@ -395,6 +399,7 @@ export class RidesService {
 
       const app = await this.store.getDriverApplication(driver.driverId);
       const bits = vehicleBits(app?.vehicle);
+      if (!driverServesClass(bits.classId, ride.classId)) continue;
       const photo = String(
         (app?.profile as { photoUrl?: string } | undefined)?.photoUrl || '',
       ).trim();
@@ -516,6 +521,8 @@ export class RidesService {
       set.add(id);
     }
     const alongOn = Boolean(presence.alongEnabled);
+    const driverApp = await this.store.getDriverApplication(driverId);
+    const driverClassId = vehicleBits(driverApp?.vehicle).classId;
     type CatchUp = {
       ride: (typeof rides)[number];
       rideAlong: boolean;
@@ -529,6 +536,7 @@ export class RidesService {
       const rideAlong = Boolean(ride.along) || ride.classId === 'along';
       // Along-on still receives normal private Rydes; only Along rides need the opt-in.
       if (rideAlong && !alongOn) continue;
+      if (!driverServesClass(driverClassId, ride.classId)) continue;
       const pickup = {
         latitude: ride.pickup.latitude,
         longitude: ride.pickup.longitude,
@@ -653,12 +661,15 @@ export class RidesService {
       presence.destinationLng != null &&
       Number.isFinite(presence.destinationLat) &&
       Number.isFinite(presence.destinationLng);
+    const driverApp = await this.store.getDriverApplication(driverId);
+    const driverClassId = vehicleBits(driverApp?.vehicle).classId;
     return rides
       .map((ride) => {
         if (declinedIds.has(ride.id)) return null;
         const rideAlong = Boolean(ride.along) || ride.classId === 'along';
         // Along-on still receives normal private Rydes.
         if (rideAlong && !alongOn) return null;
+        if (!driverServesClass(driverClassId, ride.classId)) return null;
         const km = kmBetween(here, {
           latitude: ride.pickup.latitude,
           longitude: ride.pickup.longitude,

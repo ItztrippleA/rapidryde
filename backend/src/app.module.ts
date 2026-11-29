@@ -15,6 +15,7 @@ import { UsersModule } from './users/users.module';
 import { WaitlistModule } from './waitlist/waitlist.module';
 import { SupportModule } from './support/support.module';
 import { PresenceModule } from './presence/presence.module';
+import { UploadsModule } from './uploads/uploads.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -35,6 +36,7 @@ import { HealthController } from './health.controller';
     WaitlistModule,
     SupportModule,
     PresenceModule,
+    UploadsModule,
   ],
   controllers: [HealthController],
 })

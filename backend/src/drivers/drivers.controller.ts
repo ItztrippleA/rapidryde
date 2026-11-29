@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Post,
+  Put,
   Query,
   Req,
   UseGuards,
@@ -266,6 +267,31 @@ export class DriversController {
   ) {
     const decision = body?.decision === 'reject' ? 'reject' : 'approve';
     return this.drivers.decideApplication(id, decision, body?.note);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Put('admin/drivers/:id')
+  updateDriver(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      profile?: Record<string, unknown>;
+      identity?: Record<string, unknown>;
+      licence?: Record<string, unknown>;
+      vehicle?: Record<string, unknown>;
+      inspection?: Record<string, unknown>;
+      bank?: Record<string, unknown>;
+      emergency?: Record<string, unknown>;
+      applicationStatus?: string;
+      accountStatus?: string;
+      email?: string;
+      phone?: string;
+      city?: string;
+      recomputeClass?: boolean;
+    },
+  ) {
+    return this.drivers.updateApplication(id, body);
   }
 
   /** Admin fleet map — live drivers with lat/lng + duty status */

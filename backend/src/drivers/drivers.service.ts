@@ -4,8 +4,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { alongDestination, kmBetween } from '../lib/geo';
+import { suggestVehicleClass } from '../lib/vehicle-class';
 import { PgStore } from '../storage/pg-store';
-import type { DriverApplication } from '../storage/types';
+import type { DriverApplication, StoredUser } from '../storage/types';
 
 export type DriverDutyStatus = 'offline' | 'available' | 'on_trip' | 'busy';
 
@@ -611,6 +612,97 @@ export class DriversService {
     return this.summarizeApplication(application, user);
   }
 
+  async updateApplication(
+    driverId: string,
+    body: {
+      profile?: Record<string, unknown>;
+      identity?: Record<string, unknown>;
+      licence?: Record<string, unknown>;
+      vehicle?: Record<string, unknown>;
+      inspection?: Record<string, unknown>;
+      bank?: Record<string, unknown>;
+      emergency?: Record<string, unknown>;
+      applicationStatus?: string;
+      accountStatus?: string;
+      email?: string;
+      phone?: string;
+      city?: string;
+      recomputeClass?: boolean;
+    },
+  ) {
+    const user = await this.requireDriver(driverId);
+    const current =
+      (await this.store.getDriverApplication(driverId)) ||
+      ({
+        userId: driverId,
+        profile: {},
+        identity: {},
+        licence: {},
+        vehicle: {},
+        inspection: {},
+        bank: {},
+        emergency: {},
+        status: 'draft',
+        submittedAt: null,
+        updatedAt: Date.now(),
+      } satisfies DriverApplication);
+
+    const vehicle = { ...current.vehicle, ...(body.vehicle || {}) };
+    if (
+      body.recomputeClass ||
+      (body.vehicle &&
+        (body.vehicle.year != null ||
+          body.vehicle.category != null ||
+          body.vehicle.fuelType != null) &&
+        body.vehicle.classId == null)
+    ) {
+      vehicle.classId = suggestVehicleClass({
+        year: vehicle.year as string | number | undefined,
+        category: vehicle.category as string | undefined,
+        fuelType: vehicle.fuelType as string | undefined,
+      });
+    }
+
+    const next: DriverApplication = {
+      ...current,
+      profile: { ...current.profile, ...(body.profile || {}) },
+      identity: { ...current.identity, ...(body.identity || {}) },
+      licence: { ...current.licence, ...(body.licence || {}) },
+      vehicle,
+      inspection: { ...current.inspection, ...(body.inspection || {}) },
+      bank: { ...current.bank, ...(body.bank || {}) },
+      emergency: { ...current.emergency, ...(body.emergency || {}) },
+      status: coerceAppStatus(body.applicationStatus, current.status),
+      submittedAt: current.submittedAt,
+      updatedAt: Date.now(),
+    };
+    await this.store.upsertDriverApplication(next);
+
+    const profile = next.profile as Record<string, string>;
+    const userPatch: StoredUser = {
+      ...user,
+      email: body.email ?? user.email,
+      phone: body.phone ?? user.phone,
+      city: body.city ?? user.city,
+      status: coerceUserStatus(body.accountStatus, user.status),
+      firstName: profile.firstName || user.firstName,
+      middleName: profile.middleName || user.middleName,
+      lastName: profile.lastName || user.lastName,
+      dob: profile.dob || user.dob,
+      gender: profile.gender || user.gender,
+      address: profile.address || user.address,
+      state: profile.state || user.state,
+      lga: profile.lga || user.lga,
+      photoUrl: profile.photoUri || profile.photoUrl || user.photoUrl,
+      name:
+        [profile.firstName || user.firstName, profile.lastName || user.lastName]
+          .filter(Boolean)
+          .join(' ') || user.name,
+    };
+    const savedUser = await this.store.upsertUser(userPatch);
+    return this.summarizeApplication(next, savedUser);
+  }
+
   async decideApplication(
     driverId: string,
     decision: 'approve' | 'reject',
@@ -654,4 +746,35 @@ export class DriversService {
       status: decision === 'approve' ? 'active' : 'under_review',
     });
   }
+}
+
+function coerceAppStatus(
+  value: string | undefined,
+  fallback: DriverApplication['status'],
+): DriverApplication['status'] {
+  if (
+    value === 'draft' ||
+    value === 'under_review' ||
+    value === 'approved' ||
+    value === 'rejected'
+  ) {
+    return value;
+  }
+  return fallback;
+}
+
+function coerceUserStatus(
+  value: string | undefined,
+  fallback: StoredUser['status'],
+): StoredUser['status'] {
+  if (
+    value === 'active' ||
+    value === 'pending' ||
+    value === 'suspended' ||
+    value === 'closed' ||
+    value === 'under_review'
+  ) {
+    return value;
+  }
+  return fallback;
 }

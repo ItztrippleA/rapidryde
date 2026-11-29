@@ -4,8 +4,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
+import { suggestVehicleClass } from '../lib/vehicle-class';
 import { PgStore } from '../storage/pg-store';
-import type { DriverApplication, StoredUser } from '../storage/types';
+import type {
+  DriverApplication,
+  StoredUser,
+  UserIdentity,
+} from '../storage/types';
 
 @Injectable()
 export class UsersService {
@@ -120,12 +125,20 @@ export class UsersService {
       } satisfies DriverApplication);
 
     const submit = Boolean(body.submit);
+    const vehicle = { ...current.vehicle, ...(body.vehicle || {}) };
+    if (!String(vehicle.classId || vehicle.class || '').trim()) {
+      vehicle.classId = suggestVehicleClass({
+        year: vehicle.year as string | number | undefined,
+        category: vehicle.category as string | undefined,
+        fuelType: vehicle.fuelType as string | undefined,
+      });
+    }
     const next: DriverApplication = {
       userId,
       profile: { ...current.profile, ...(body.profile || {}) },
       identity: { ...current.identity, ...(body.identity || {}) },
       licence: { ...current.licence, ...(body.licence || {}) },
-      vehicle: { ...current.vehicle, ...(body.vehicle || {}) },
+      vehicle,
       inspection: { ...current.inspection, ...(body.inspection || {}) },
       bank: { ...current.bank, ...(body.bank || {}) },
       emergency: { ...current.emergency, ...(body.emergency || {}) },
@@ -167,48 +180,149 @@ export class UsersService {
 
   async listCustomers(limit = 300) {
     const users = await this.store.listUsers({ role: 'customer' });
-    return users.slice(0, Math.min(500, Math.max(1, limit))).map((user) => {
-      const identity = user.identity || {};
-      const ninRaw = String(
-        identity.status || (identity.maskedNin ? 'pending' : 'missing'),
-      );
-      const ninStatus =
-        ninRaw === 'approved' || ninRaw === 'verified'
-          ? 'verified'
-          : ninRaw === 'rejected' || ninRaw === 'failed'
-            ? 'failed'
-            : 'pending';
-      const accountStatus =
-        user.status === 'active'
-          ? 'active'
-          : user.status === 'suspended' || user.status === 'closed'
-            ? user.status
-            : 'pending';
-      return {
-        id: user.id,
-        code: user.publicCode || null,
-        name:
-          user.name ||
-          [user.firstName, user.lastName].filter(Boolean).join(' ') ||
-          user.phone,
-        phone: user.phone,
-        email: user.email || '',
-        city: String(user.city || 'abuja').toLowerCase(),
-        ninStatus,
-        identityStatus: identity.status || 'missing',
-        maskedNin: identity.maskedNin || null,
-        status: accountStatus,
-        rating: 5,
-        trips: 0,
-        wallet: 0,
-        rideSpend: 0,
-        joined: new Date(user.createdAt).toLocaleDateString('en-GB', {
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-        }),
-        createdAt: user.createdAt,
-      };
-    });
+    return users.slice(0, Math.min(500, Math.max(1, limit))).map((user) =>
+      this.summarizeCustomer(user),
+    );
   }
+
+  async updateCustomer(
+    customerId: string,
+    body: {
+      firstName?: string;
+      middleName?: string;
+      lastName?: string;
+      email?: string;
+      phone?: string;
+      city?: string;
+      state?: string;
+      lga?: string;
+      address?: string;
+      dob?: string;
+      gender?: string;
+      status?: string;
+      identityStatus?: string;
+      maskedNin?: string | null;
+    },
+  ) {
+    const user = await this.store.findUserById(customerId);
+    if (!user || user.role !== 'customer') {
+      throw new NotFoundException('Customer not found');
+    }
+    const identity: UserIdentity = { ...(user.identity || {}) };
+    if (body.identityStatus != null) {
+      identity.status = coerceIdentityStatus(body.identityStatus, identity.status);
+    }
+    if (body.maskedNin !== undefined) {
+      identity.maskedNin = body.maskedNin || undefined;
+    }
+    const next = await this.store.upsertUser({
+      ...user,
+      firstName: body.firstName ?? user.firstName,
+      middleName: body.middleName ?? user.middleName,
+      lastName: body.lastName ?? user.lastName,
+      email: body.email ?? user.email,
+      phone: body.phone ?? user.phone,
+      city: body.city ?? user.city,
+      state: body.state ?? user.state,
+      lga: body.lga ?? user.lga,
+      address: body.address ?? user.address,
+      dob: body.dob ?? user.dob,
+      gender: body.gender ?? user.gender,
+      status: coerceUserStatus(body.status, user.status),
+      identity,
+      name:
+        [
+          body.firstName ?? user.firstName,
+          body.middleName ?? user.middleName,
+          body.lastName ?? user.lastName,
+        ]
+          .filter(Boolean)
+          .join(' ') || user.name,
+    });
+    return this.summarizeCustomer(next);
+  }
+
+  private summarizeCustomer(user: StoredUser) {
+    const identity = user.identity || {};
+    const ninRaw = String(
+      identity.status || (identity.maskedNin ? 'pending' : 'missing'),
+    );
+    const ninStatus =
+      ninRaw === 'approved' || ninRaw === 'verified'
+        ? 'verified'
+        : ninRaw === 'rejected' || ninRaw === 'failed'
+          ? 'failed'
+          : 'pending';
+    const accountStatus =
+      user.status === 'active'
+        ? 'active'
+        : user.status === 'suspended' || user.status === 'closed'
+          ? user.status
+          : 'pending';
+    return {
+      id: user.id,
+      code: user.publicCode || null,
+      name:
+        user.name ||
+        [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+        user.phone,
+      phone: user.phone,
+      email: user.email || '',
+      city: String(user.city || 'abuja').toLowerCase(),
+      firstName: user.firstName || '',
+      middleName: user.middleName || '',
+      lastName: user.lastName || '',
+      dob: user.dob || '',
+      gender: user.gender || '',
+      address: user.address || '',
+      state: user.state || '',
+      lga: user.lga || '',
+      ninStatus,
+      identityStatus: identity.status || 'missing',
+      maskedNin: identity.maskedNin || null,
+      status: accountStatus,
+      rating: 5,
+      trips: 0,
+      wallet: 0,
+      rideSpend: 0,
+      joined: new Date(user.createdAt).toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }),
+      createdAt: user.createdAt,
+    };
+  }
+}
+
+function coerceIdentityStatus(
+  value: string,
+  fallback: UserIdentity['status'],
+): UserIdentity['status'] {
+  if (
+    value === 'empty' ||
+    value === 'pending' ||
+    value === 'approved' ||
+    value === 'rejected'
+  ) {
+    return value;
+  }
+  if (value === 'missing') return 'empty';
+  return fallback;
+}
+
+function coerceUserStatus(
+  value: string | undefined,
+  fallback: StoredUser['status'],
+): StoredUser['status'] {
+  if (
+    value === 'active' ||
+    value === 'pending' ||
+    value === 'suspended' ||
+    value === 'closed' ||
+    value === 'under_review'
+  ) {
+    return value;
+  }
+  return fallback;
 }

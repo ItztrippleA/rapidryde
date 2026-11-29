@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Param,
   Put,
   Query,
   Req,
@@ -13,6 +14,23 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { UsersService } from './users.service';
+
+class AdminCustomerDto {
+  @IsOptional() @IsString() firstName?: string;
+  @IsOptional() @IsString() middleName?: string;
+  @IsOptional() @IsString() lastName?: string;
+  @IsOptional() @IsString() email?: string;
+  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsString() city?: string;
+  @IsOptional() @IsString() state?: string;
+  @IsOptional() @IsString() lga?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsString() dob?: string;
+  @IsOptional() @IsString() gender?: string;
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsString() identityStatus?: string;
+  @IsOptional() @IsString() maskedNin?: string;
+}
 
 class ProfileDto {
   @IsOptional() @IsString() firstName?: string;
@@ -56,6 +74,13 @@ export class UsersController {
   @Get('admin/customers')
   listCustomers(@Query('limit') limit?: string) {
     return this.users.listCustomers(limit != null ? Number(limit) : undefined);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Put('admin/customers/:id')
+  updateCustomer(@Param('id') id: string, @Body() body: AdminCustomerDto) {
+    return this.users.updateCustomer(id, body);
   }
 
   @UseGuards(JwtAuthGuard)
