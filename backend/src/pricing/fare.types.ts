@@ -98,7 +98,9 @@ export type FareBreakdown = {
   classMultiplier: number;
   surge: number;
   discount: number;
-  /** Final fare after min + promo */
+  /** Fare before promo discount (driver payout basis). */
+  grossFare: number;
+  /** Final fare after min + promo (what the customer pays). */
   fare: number;
   driverEarnings: number;
   formula: string;

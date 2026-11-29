@@ -49,15 +49,10 @@ type Promo = {
   minFare: number;
 };
 
-const DEFAULT_PROMOS: Promo[] = [
-  { code: 'RYDE', kind: 'amount', value: 500, cap: null, minFare: 1500 },
-  { code: 'RYDE10', kind: 'percent', value: 10, cap: 2000, minFare: 2000 },
-];
-
 function promoOff(
   fare: number,
   code: string | undefined,
-  promos: Promo[] = DEFAULT_PROMOS,
+  promos: Promo[] = [],
 ) {
   if (!code) return 0;
   const promo = promos.find((item) => item.code === code.trim().toUpperCase());
@@ -70,10 +65,12 @@ function promoOff(
 /**
  * Fare = B + (D × Rd) + (T × Rt) + E
  * then × class × surge × conditional multipliers, floor at minimum, minus promo.
+ * Promos come from admin (Postgres) — no built-in demo codes.
  */
 export function calculateFare(
   input: QuoteInput,
   factors: FareFactors = DEFAULT_FARE_FACTORS,
+  promos: Promo[] = [],
 ): FareBreakdown {
   const km = Math.max(0, Number(input.km) || 0);
   const minutes = Math.max(0, Number(input.minutes) || 0);
@@ -100,11 +97,12 @@ export function calculateFare(
 
   const raw = (B + distance + time + E) * multiplier * surge;
   const beforePromo = Math.max(factors.minimumFare, snap(raw));
-  const discount = promoOff(beforePromo, input.promoCode);
+  const discount = promoOff(beforePromo, input.promoCode, promos);
   const fare = Math.max(factors.minimumFare, beforePromo - discount);
+  // Promos are company-funded — driver payout is always on the pre-promo fare.
   const driverEarnings = Math.max(
     0,
-    Math.round(fare * (1 - factors.commissionPercent / 100)),
+    Math.round(beforePromo * (1 - factors.commissionPercent / 100)),
   );
 
   return {
@@ -118,6 +116,8 @@ export function calculateFare(
     classMultiplier: multiplier,
     surge,
     discount,
+    /** Gross fare before promo (what the driver is paid against). */
+    grossFare: beforePromo,
     fare,
     driverEarnings,
     formula: 'Fare = B + (D × Rd) + (T × Rt) + E',

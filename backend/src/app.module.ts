@@ -6,6 +6,7 @@ import { MailModule } from './mail/mail.module';
 import { PartnersModule } from './partners/partners.module';
 import { PlacesModule } from './places/places.module';
 import { PricingModule } from './pricing/pricing.module';
+import { PromosModule } from './promos/promos.module';
 import { QueueModule } from './queue/queue.module';
 import { RidesModule } from './rides/rides.module';
 import { RoutingModule } from './routing/routing.module';
@@ -29,6 +30,7 @@ import { HealthController } from './health.controller';
     UsersModule,
     DriversModule,
     PricingModule,
+    PromosModule,
     RidesModule,
     PartnersModule,
     PlacesModule,

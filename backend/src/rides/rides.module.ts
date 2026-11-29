@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { DriversModule } from '../drivers/drivers.module';
 import { PricingModule } from '../pricing/pricing.module';
+import { PromosModule } from '../promos/promos.module';
 import { RoutingModule } from '../routing/routing.module';
 import { SchedulerModule } from '../scheduler/scheduler.module';
 import { CompensationController } from './compensation.controller';
@@ -18,6 +19,7 @@ import { WaitingService } from './waiting.service';
   imports: [
     AuthModule,
     PricingModule,
+    PromosModule,
     DriversModule,
     SchedulerModule,
     RoutingModule,

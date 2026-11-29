@@ -14,6 +14,10 @@ import {
   type EmailTheme,
 } from '../mail/email.types';
 import { DEFAULT_FARE_FACTORS, type FareFactors } from '../pricing/fare.types';
+import {
+  normalizePromo,
+  type PromoRecord,
+} from '../promos/promo.types';
 import { normalizeRide, type RideSession } from '../rides/ride.types';
 import type {
   DriverApplication,
@@ -249,6 +253,16 @@ CREATE TABLE IF NOT EXISTS pricing (
   factors JSONB NOT NULL,
   updated_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS promos (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  payload JSONB NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS promos_active_idx ON promos (active);
+CREATE INDEX IF NOT EXISTS promos_code_idx ON promos (code);
 
 CREATE TABLE IF NOT EXISTS mail_theme (
   id TEXT PRIMARY KEY DEFAULT 'default',
@@ -922,6 +936,75 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       [JSON.stringify(factors), Date.now()],
     );
     return factors;
+  }
+
+  async listPromos(opts?: { activeOnly?: boolean }): Promise<PromoRecord[]> {
+    const { rows } = await this.pool.query(
+      opts?.activeOnly
+        ? `SELECT payload FROM promos WHERE active = TRUE ORDER BY updated_at DESC`
+        : `SELECT payload FROM promos ORDER BY updated_at DESC`,
+    );
+    return rows.map((row) =>
+      normalizePromo((row.payload || {}) as Parameters<typeof normalizePromo>[0]),
+    );
+  }
+
+  async getPromoByCode(code: string): Promise<PromoRecord | null> {
+    const key = String(code || '')
+      .trim()
+      .toUpperCase();
+    if (!key) return null;
+    const { rows } = await this.pool.query(
+      `SELECT payload FROM promos WHERE code = $1 LIMIT 1`,
+      [key],
+    );
+    if (!rows[0]) return null;
+    return normalizePromo(
+      (rows[0].payload || {}) as Parameters<typeof normalizePromo>[0],
+    );
+  }
+
+  async getPromoById(id: string): Promise<PromoRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT payload FROM promos WHERE id = $1 LIMIT 1`,
+      [id],
+    );
+    if (!rows[0]) return null;
+    return normalizePromo(
+      (rows[0].payload || {}) as Parameters<typeof normalizePromo>[0],
+    );
+  }
+
+  async upsertPromo(promo: PromoRecord): Promise<PromoRecord> {
+    const next = normalizePromo({ ...promo, updatedAt: Date.now() });
+    await this.pool.query(
+      `INSERT INTO promos (id, code, payload, active, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5)
+       ON CONFLICT (id) DO UPDATE SET
+         code = EXCLUDED.code,
+         payload = EXCLUDED.payload,
+         active = EXCLUDED.active,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        next.id,
+        next.code,
+        JSON.stringify(next),
+        next.active,
+        next.updatedAt,
+      ],
+    );
+    return next;
+  }
+
+  async deletePromo(id: string) {
+    await this.pool.query(`DELETE FROM promos WHERE id = $1`, [id]);
+  }
+
+  async bumpPromoUses(code: string) {
+    const promo = await this.getPromoByCode(code);
+    if (!promo) return null;
+    promo.uses = Math.max(0, promo.uses) + 1;
+    return this.upsertPromo(promo);
   }
 
   async listRides(opts?: {

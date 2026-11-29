@@ -9,6 +9,7 @@ import { DriversService } from '../drivers/drivers.service';
 import { alongDestination, kmBetween } from '../lib/geo';
 import { driverServesClass } from '../lib/vehicle-class';
 import { PricingService } from '../pricing/pricing.service';
+import { PromosService } from '../promos/promos.service';
 import { JobsService } from '../queue/jobs.service';
 import { RoutingService } from '../routing/routing.service';
 import { makeCharge } from './trip-charges';
@@ -55,6 +56,77 @@ function vehicleBits(vehicle: Record<string, unknown> | null | undefined) {
   return { label, colour: colour || 'Car', plate, classId };
 }
 
+function formatElapsed(ms: number) {
+  const totalMin = Math.max(0, Math.round(ms / 60_000));
+  if (totalMin < 60) return `${totalMin} min`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+function pointLabel(
+  point:
+    | { latitude?: number | null; longitude?: number | null }
+    | null
+    | undefined,
+) {
+  if (
+    !point ||
+    point.latitude == null ||
+    point.longitude == null ||
+    !Number.isFinite(point.latitude) ||
+    !Number.isFinite(point.longitude)
+  ) {
+    return null;
+  }
+  return `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`;
+}
+
+/** Compact cancel forensics for admin trip history / disputes. */
+function buildCancelSummary(input: {
+  by?: StatusEvent['by'];
+  priorStatus: RideStatus;
+  reason?: string;
+  now: number;
+  startedAt: number;
+  assignedAt: number | null;
+  onboardAt: number | null;
+  actualKm: number | null;
+  fare: number;
+  driverLocation: { latitude: number; longitude: number } | null;
+  customerLocation: { latitude: number; longitude: number } | null;
+  pickup: RideStop;
+  dropoff: RideStop;
+}) {
+  const intoTripMs = input.onboardAt ? input.now - input.onboardAt : null;
+  const afterAssignMs = input.assignedAt ? input.now - input.assignedAt : null;
+  const afterRequestMs = input.now - input.startedAt;
+  const elapsed =
+    intoTripMs != null
+      ? `${formatElapsed(intoTripMs)} into trip`
+      : afterAssignMs != null
+        ? `${formatElapsed(afterAssignMs)} after assign`
+        : `${formatElapsed(afterRequestMs)} after request`;
+  const loc =
+    pointLabel(input.driverLocation) ||
+    pointLabel(input.customerLocation) ||
+    pointLabel(input.pickup);
+  const reason = (input.reason || '').trim() || 'unspecified';
+  return [
+    `Cancelled by ${input.by || 'system'}`,
+    `after ${input.priorStatus}`,
+    elapsed,
+    input.actualKm != null ? `${input.actualKm} km covered` : null,
+    input.fare > 0 ? `fare ₦${Math.round(input.fare)}` : null,
+    `reason: ${reason}`,
+    loc ? `at ${loc}` : null,
+    `pickup ${input.pickup.label}`,
+    `dropoff ${input.dropoff.label}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 export type CreateRideInput = {
   customerId: string;
   customerName?: string;
@@ -95,6 +167,7 @@ export class RidesService {
   constructor(
     private readonly store: PgStore,
     private readonly pricing: PricingService,
+    private readonly promos: PromosService,
     private readonly jobs: JobsService,
     private readonly drivers: DriversService,
     private readonly scheduler: SchedulerService,
@@ -148,23 +221,41 @@ export class RidesService {
     const minutes = routed.minutes || input.minutes;
 
     const factors = await this.pricing.getFactors();
+    const promoCode = (input.promoCode || '').trim().toUpperCase();
+    if (promoCode) {
+      await this.promos.assertCustomerEligible(promoCode, input.customerId);
+    }
     const quote = await this.pricing.quote({
       km,
       minutes,
       classId: input.classId,
-      promoCode: input.promoCode,
+      promoCode: promoCode || undefined,
+      customerId: input.customerId,
     });
-    const baseFare =
+    const promoDiscount = Math.max(0, Math.round(Number(quote.discount) || 0));
+    const grossBeforeOverride =
+      Number(quote.grossFare) > 0
+        ? Math.round(quote.grossFare)
+        : Math.round(quote.fare + promoDiscount);
+    // fareOverride replaces the customer-facing quote (rare desk path).
+    const customerBase =
       input.fareOverride && input.fareOverride > 0
         ? input.fareOverride
         : quote.fare;
+    const grossFare =
+      input.fareOverride && input.fareOverride > 0
+        ? input.fareOverride
+        : grossBeforeOverride;
     const pendingCancel = await this.store.consumePendingCancelFee(
       input.customerId,
     );
     const cancelFee = Math.max(0, Math.round(pendingCancel.amount));
-    const fare = baseFare + cancelFee;
+    const fare = customerBase + cancelFee;
     const commissionPercent = factors.commissionPercent;
-    const earnings = Math.round(fare * (1 - commissionPercent / 100));
+    // Driver is paid on gross (pre-promo); company funds the discount.
+    const earnings = Math.round(
+      (grossFare + cancelFee) * (1 - commissionPercent / 100),
+    );
     const classId = input.classId || 'ryde';
     const classLabel =
       factors.classes.find((item) => item.id === classId)?.label || classId;
@@ -173,12 +264,26 @@ export class RidesService {
     const charges = [
       makeCharge({
         kind: 'base',
-        amount: baseFare,
+        amount: customerBase,
         idempotencyKey: `base_${now.toString(36)}`,
-        note: 'Initial quote',
+        note: promoDiscount
+          ? `Initial quote after ${promoCode} (−₦${promoDiscount})`
+          : 'Initial quote',
         at: now,
       }),
     ];
+    if (promoDiscount > 0) {
+      charges.push(
+        makeCharge({
+          kind: 'promo',
+          amount: -promoDiscount,
+          idempotencyKey: `promo_${now.toString(36)}`,
+          note: `Company-funded promo ${promoCode}`,
+          at: now,
+          meta: { promoCode, grossFare: String(grossFare) },
+        }),
+      );
+    }
     if (cancelFee > 0) {
       charges.push(
         makeCharge({
@@ -237,9 +342,11 @@ export class RidesService {
       charges,
       quoted: quote.fare,
       fare,
+      grossFare: grossFare + cancelFee,
+      promoDiscount,
       earnings,
       commissionPercent,
-      promoCode: input.promoCode || '',
+      promoCode: promoCode || '',
       along: Boolean(input.along) || classId === 'along',
       poolId: input.poolId || '',
       seatIndex: input.seatIndex ?? -1,
@@ -979,6 +1086,12 @@ export class RidesService {
         );
       }
     }
+    if (
+      status === 'completed' &&
+      String(next.promoCode || '').trim()
+    ) {
+      void this.store.bumpPromoUses(String(next.promoCode).trim());
+    }
 
     /** Mid-trip cancel (rider or driver) → bill distance so far; driver keeps earnings. */
     let midTripSettlement: {
@@ -992,6 +1105,40 @@ export class RidesService {
       (by === 'customer' || by === 'driver')
     ) {
       midTripSettlement = await this.settleMidTripCancel(next, note, by);
+    }
+
+    // Desk / disputes: persist who cancelled, after which stage, elapsed time,
+    // distance, reason, and last known coordinates on the cancel history row.
+    if (status === 'cancelled') {
+      const cancelSummary = buildCancelSummary({
+        by,
+        priorStatus,
+        reason: note,
+        now,
+        startedAt: next.startedAt,
+        assignedAt: next.assignedAt,
+        onboardAt: next.onboardAt,
+        actualKm: midTripSettlement?.actualKm ?? next.actualKm,
+        fare: midTripSettlement?.fare ?? next.fare,
+        driverLocation: next.driverLocation,
+        customerLocation: next.customerLocation,
+        pickup: next.pickup,
+        dropoff: next.dropoff,
+      });
+      const hist = next.statusHistory[next.statusHistory.length - 1];
+      if (hist?.status === 'cancelled') {
+        hist.by = by;
+        hist.note = cancelSummary;
+      }
+      next.note = next.note?.trim()
+        ? `${next.note.trim()}\n${cancelSummary}`
+        : cancelSummary;
+      if (next.actualMinutes == null) {
+        const anchor = next.onboardAt || next.assignedAt || next.startedAt;
+        if (anchor) {
+          next.actualMinutes = Math.max(1, Math.round((now - anchor) / 60_000));
+        }
+      }
     }
 
     next.updatedAt = now;

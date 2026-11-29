@@ -9,7 +9,8 @@ export type TripChargeKind =
   | 'traffic'
   | 'adjustment'
   | 'compensation'
-  | 'cancellation';
+  | 'cancellation'
+  | 'promo';
 
 export type TripCharge = {
   id: string;

@@ -117,7 +117,12 @@ export type RideSession = {
   compensations: DriverCompensation[];
 
   quoted: number;
+  /** What the customer pays (after promo). */
   fare: number;
+  /** Pre-promo fare — driver payout / commission basis. */
+  grossFare: number;
+  /** Company-funded promo subsidy (grossFare - fare, excluding cancel fees). */
+  promoDiscount: number;
   earnings: number;
   commissionPercent: number;
   promoCode: string;
@@ -207,6 +212,14 @@ export function normalizeRide(
     compensations: Array.isArray(raw.compensations) ? raw.compensations : [],
     quoted: raw.quoted ?? 0,
     fare: raw.fare ?? 0,
+    promoDiscount: Math.max(0, Number(raw.promoDiscount) || 0),
+    grossFare:
+      Number(raw.grossFare) > 0
+        ? Number(raw.grossFare)
+        : Math.max(
+            0,
+            (Number(raw.fare) || 0) + (Number(raw.promoDiscount) || 0),
+          ),
     earnings: raw.earnings ?? 0,
     commissionPercent: raw.commissionPercent ?? 10,
     promoCode: raw.promoCode || '',

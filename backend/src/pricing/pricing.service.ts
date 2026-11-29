@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { PromosService } from '../promos/promos.service';
 import { JobsService } from '../queue/jobs.service';
 import { PgStore } from '../storage/pg-store';
 import { calculateFare, mergeFactors } from './fare.engine';
@@ -10,6 +11,7 @@ export class PricingService {
   constructor(
     private readonly store: PgStore,
     private readonly jobs: JobsService,
+    private readonly promos: PromosService,
   ) {}
 
   getFactors(): Promise<FareFactors> {
@@ -32,7 +34,15 @@ export class PricingService {
     return next;
   }
 
-  async quote(input: QuoteInput) {
-    return calculateFare(input, await this.getFactors());
+  async quote(input: QuoteInput & { customerId?: string }) {
+    if (input.promoCode && input.customerId) {
+      await this.promos.assertCustomerEligible(
+        input.promoCode,
+        input.customerId,
+      );
+    }
+    const catalog = await this.promos.fareEnginePromos();
+    // Unknown / inactive codes yield zero discount (no demo fallbacks).
+    return calculateFare(input, await this.getFactors(), catalog);
   }
 }
