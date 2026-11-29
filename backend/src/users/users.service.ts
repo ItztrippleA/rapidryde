@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -54,6 +56,7 @@ export class UsersService {
         | 'lastName'
         | 'middleName'
         | 'email'
+        | 'phone'
         | 'referral'
         | 'photoUrl'
         | 'dob'
@@ -68,9 +71,31 @@ export class UsersService {
   ) {
     const user = await this.store.findUserById(userId);
     if (!user) throw new NotFoundException('User not found');
+
+    let phone = user.phone;
+    if (patch.phone != null && patch.phone.trim()) {
+      const nextPhone = normalizeNigerianPhone(patch.phone);
+      if (!nextPhone) {
+        throw new BadRequestException('Enter a valid Nigerian mobile number.');
+      }
+      if (nextPhone !== user.phone) {
+        const taken = await this.store.findUserByPhoneAndRole(
+          nextPhone,
+          user.role,
+        );
+        if (taken && taken.id !== user.id) {
+          throw new ConflictException(
+            'That mobile number is already on another account.',
+          );
+        }
+        phone = nextPhone;
+      }
+    }
+
     const next = await this.store.upsertUser({
       ...user,
       ...patch,
+      phone,
       email: patch.email ?? user.email,
       firstName: patch.firstName ?? user.firstName,
       lastName: patch.lastName ?? user.lastName,
@@ -325,4 +350,14 @@ function coerceUserStatus(
     return value;
   }
   return fallback;
+}
+
+/** Normalise to E.164 +234… or null. */
+function normalizeNigerianPhone(raw: string) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  let national = digits;
+  if (national.startsWith('234')) national = national.slice(3);
+  if (national.startsWith('0')) national = national.slice(1);
+  if (!/^[789]\d{9}$/.test(national)) return null;
+  return `+234${national}`;
 }

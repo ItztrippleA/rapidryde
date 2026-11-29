@@ -284,13 +284,15 @@ export class AuthService implements OnModuleInit {
 
     let user =
       (await this.store.findUserByGoogleId(payload.sub)) ||
+      (await this.store.findUserByEmailAndRole(payload.email, role)) ||
+      // Legacy Google rows that stored the email in the phone column.
       (await this.store.findUserByPhoneAndRole(payload.email, role)) ||
       null;
 
     // Same Google account, wrong role → create a separate role row
     if (user && user.role !== role) {
       user =
-        (await this.store.findUserByPhoneAndRole(payload.email, role)) || null;
+        (await this.store.findUserByEmailAndRole(payload.email, role)) || null;
     }
 
     if (!user) {
@@ -303,10 +305,13 @@ export class AuthService implements OnModuleInit {
               this.store.publicCodeTaken(code),
             )
           : undefined;
+      // Placeholder phone until the customer adds a Nigerian mobile in-app.
+      // Never use the Google email as phone — rides / OTP need a real number.
+      const phonePlaceholder = `g_${payload.sub.replace(/[^a-zA-Z0-9]/g, '').slice(0, 28)}`;
       user = await this.store.upsertUser({
         id,
         role,
-        phone: payload.email,
+        phone: phonePlaceholder,
         email: payload.email,
         googleId: payload.sub,
         name: payload.name || payload.email,
@@ -345,7 +350,11 @@ export class AuthService implements OnModuleInit {
       });
     }
 
-    return this.issue(user);
+    const issued = await this.issue(user);
+    return {
+      ...issued,
+      needsProfile: needsCustomerProfile(user),
+    };
   }
 
   async refresh(refreshToken: string) {
@@ -422,6 +431,8 @@ export class AuthService implements OnModuleInit {
       city: user.city || null,
       lga: user.lga || null,
       publicCode: user.publicCode || null,
+      googleLinked: Boolean(user.googleId),
+      needsProfile: needsCustomerProfile(user),
       identity: user.identity
         ? {
             maskedNin: user.identity.maskedNin || null,
@@ -437,4 +448,14 @@ export class AuthService implements OnModuleInit {
       createdAt: user.createdAt,
     };
   }
+}
+
+/** True when a customer still owes a real phone and/or names after Google sign-in. */
+function needsCustomerProfile(user: StoredUser) {
+  if (user.role !== 'customer') return false;
+  const phone = String(user.phone || '');
+  const nigerian = /^\+234[789]\d{9}$/.test(phone);
+  const first = String(user.firstName || '').trim();
+  const last = String(user.lastName || '').trim();
+  return !nigerian || first.length < 1 || last.length < 1;
 }

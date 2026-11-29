@@ -86,6 +86,35 @@ export type OtpVerification = {
   expiresAt: number;
 };
 
+/** Driver check-in when a trip dwells / crawls in one area. */
+export type TripIssue = {
+  id: string;
+  rideId: string;
+  driverId: string | null;
+  customerId: string | null;
+  reason:
+    | 'traffic'
+    | 'weather'
+    | 'breakdown'
+    | 'security'
+    | 'all_ok'
+    | 'no_response'
+    | 'other';
+  urgency: 'normal' | 'security';
+  status: 'open' | 'following' | 'resolved';
+  note: string;
+  deskNote: string;
+  latitude: number | null;
+  longitude: number | null;
+  radiusM: number | null;
+  avgSpeedKmh: number | null;
+  windowMs: number | null;
+  city: string | null;
+  payload: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type {
   EmailOutboxItem,
   EmailTemplate,

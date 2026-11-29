@@ -37,6 +37,8 @@ class ProfileDto {
   @IsOptional() @IsString() lastName?: string;
   @IsOptional() @IsString() middleName?: string;
   @IsOptional() @IsString() email?: string;
+  /** Nigerian mobile — used to finish Google sign-up profiles. */
+  @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsString() referral?: string;
   @IsOptional() @IsString() photoUrl?: string;
   @IsOptional() @IsString() dob?: string;

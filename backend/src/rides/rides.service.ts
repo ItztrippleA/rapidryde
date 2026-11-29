@@ -980,14 +980,18 @@ export class RidesService {
       }
     }
 
-    /** Mid-trip customer cancel → charge distance already ridden; driver keeps earnings. */
+    /** Mid-trip cancel (rider or driver) → bill distance so far; driver keeps earnings. */
     let midTripSettlement: {
       fare: number;
       earnings: number;
       actualKm: number;
     } | null = null;
-    if (status === 'cancelled' && by === 'customer' && priorStatus === 'on_trip') {
-      midTripSettlement = await this.settleMidTripCancel(next, note);
+    if (
+      status === 'cancelled' &&
+      priorStatus === 'on_trip' &&
+      (by === 'customer' || by === 'driver')
+    ) {
+      midTripSettlement = await this.settleMidTripCancel(next, note, by);
     }
 
     next.updatedAt = now;
@@ -1152,10 +1156,10 @@ export class RidesService {
             : status === 'completed'
               ? 'This trip was marked complete.'
               : status === 'cancelled'
-                ? by === 'driver'
-                  ? 'Your driver cancelled this trip.'
-                  : by === 'customer' && midTripSettlement
-                    ? `Trip ended early · ${midTripSettlement.actualKm.toFixed(1)} km · ₦${midTripSettlement.fare}`
+                ? midTripSettlement
+                  ? `Trip ended early · ${midTripSettlement.actualKm.toFixed(1)} km · ₦${midTripSettlement.fare}`
+                  : by === 'driver'
+                    ? 'Your driver cancelled this trip.'
                     : by === 'customer'
                       ? 'You cancelled this trip.'
                       : 'This trip was cancelled.'
@@ -1393,12 +1397,13 @@ export class RidesService {
   }
 
   /**
-   * Rider ends the trip after boarding: bill for distance already covered
-   * (pickup → current point) and pay the driver that fare's earnings.
+   * Trip ends after boarding: bill for distance already covered
+   * (pickup → current point). Customer pays that fare; driver keeps earnings.
    */
   private async settleMidTripCancel(
     ride: Awaited<ReturnType<RidesService['get']>>,
     reason?: string,
+    by: StatusEvent['by'] = 'customer',
   ) {
     const here =
       (ride.driverLocation &&
@@ -1461,7 +1466,7 @@ export class RidesService {
       quoted: ride.quoted,
       at: Date.now(),
       by: 'system',
-      note: `Mid-trip cancel · ${actualKm} km · ${(reason || '').trim() || 'customer'}`,
+      note: `Mid-trip cancel · ${actualKm} km · ${by} · ${(reason || '').trim() || 'unspecified'}`,
     });
 
     return { fare, earnings, actualKm };

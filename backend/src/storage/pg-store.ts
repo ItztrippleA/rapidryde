@@ -21,6 +21,7 @@ import type {
   StoredOtp,
   StoredRefresh,
   StoredUser,
+  TripIssue,
 } from './types';
 
 const SCHEMA = `
@@ -198,6 +199,30 @@ CREATE INDEX IF NOT EXISTS rides_customer_idx ON rides (customer_id);
 CREATE INDEX IF NOT EXISTS rides_driver_idx ON rides (driver_id);
 CREATE INDEX IF NOT EXISTS rides_status_idx ON rides (status);
 CREATE INDEX IF NOT EXISTS rides_updated_idx ON rides (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS trip_issues (
+  id TEXT PRIMARY KEY,
+  ride_id TEXT NOT NULL REFERENCES rides(id) ON DELETE CASCADE,
+  driver_id TEXT,
+  customer_id TEXT,
+  reason TEXT NOT NULL,
+  urgency TEXT NOT NULL DEFAULT 'normal',
+  status TEXT NOT NULL DEFAULT 'open',
+  note TEXT,
+  desk_note TEXT,
+  latitude DOUBLE PRECISION,
+  longitude DOUBLE PRECISION,
+  radius_m DOUBLE PRECISION,
+  avg_speed_kmh DOUBLE PRECISION,
+  window_ms BIGINT,
+  city TEXT,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trip_issues_status_idx ON trip_issues (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS trip_issues_ride_idx ON trip_issues (ride_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS trip_issues_urgency_idx ON trip_issues (urgency, status);
 
 CREATE TABLE IF NOT EXISTS waitlist_entries (
   id TEXT PRIMARY KEY,
@@ -546,6 +571,16 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     const { rows } = await this.pool.query(
       `SELECT * FROM users WHERE google_id = $1 LIMIT 1`,
       [googleId],
+    );
+    return rows[0] ? this.mapUser(rows[0]) : null;
+  }
+
+  async findUserByEmailAndRole(email: string, role: string) {
+    const normalised = email.trim().toLowerCase();
+    if (!normalised) return null;
+    const { rows } = await this.pool.query(
+      `SELECT * FROM users WHERE lower(email) = $1 AND role = $2 LIMIT 1`,
+      [normalised, role],
     );
     return rows[0] ? this.mapUser(rows[0]) : null;
   }
