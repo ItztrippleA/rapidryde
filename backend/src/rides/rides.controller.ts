@@ -291,6 +291,13 @@ export class RidesController {
     return this.rides.listPools(city);
   }
 
+  /** One Along car's seats — desk rides view and the customer's review screen. */
+  @UseGuards(JwtAuthGuard)
+  @Get('pools/:id')
+  pool(@Param('id') id: string) {
+    return this.rides.pool(id);
+  }
+
   /** Driver poll: open searching rides near me (socket miss / reconnect fallback). */
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('driver')

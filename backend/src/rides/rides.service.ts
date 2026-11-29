@@ -784,6 +784,13 @@ export class RidesService {
     return this.store.listOpenPools(city);
   }
 
+  /** One Along car (open or full) so the desk can read its seats. */
+  async pool(id: string) {
+    const pool = await this.store.getPool(id);
+    if (!pool) throw new NotFoundException('Pool not found');
+    return pool;
+  }
+
   list(filter?: {
     status?: string;
     customerId?: string;
