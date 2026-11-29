@@ -37,6 +37,11 @@ export type SessionRow = {
   city?: string;
   classId?: string;
   classLabel?: string;
+  /** Along shared seat */
+  along?: boolean;
+  /** Open Along car this seat belongs to */
+  poolId?: string;
+  seatIndex?: number;
   pickup: { label: string; latitude: number; longitude: number } | string;
   dropoff: { label: string; latitude: number; longitude: number } | string;
   customer?: { id: string; name: string; phone: string };
@@ -54,6 +59,25 @@ export type SessionRow = {
   createdAt?: number;
   updatedAt?: number;
 };
+
+export type PoolInfo = {
+  id: string;
+  city?: string;
+  status?: string;
+  capacity?: number;
+  seatsTaken?: number;
+  pickupLabel?: string;
+  dropoffLabel?: string;
+  rideIds?: string[];
+  driverId?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
+/** A ride is shared when it is an Along seat, whatever its class label says. */
+export function isAlongRide(ride: Pick<SessionRow, "along" | "poolId" | "classId"> | null | undefined) {
+  return Boolean(ride?.along) || Boolean(ride?.poolId) || ride?.classId === "along";
+}
 
 export function labelOf(place: SessionRow["pickup"]) {
   return typeof place === "string" ? place : place?.label || "";
@@ -88,6 +112,28 @@ export function RideDetailDialog({
 
   const open = Boolean(ride) && OPEN_STATUSES.has(ride?.status || "");
   const showActions = Boolean(canEdit("rides") && hasApi() && open);
+  const poolId = ride?.poolId || "";
+  const alongRide = isAlongRide(ride);
+  const [pool, setPool] = useState<PoolInfo | null>(null);
+  const [poolError, setPoolError] = useState("");
+
+  useEffect(() => {
+    setPool(null);
+    setPoolError("");
+    if (!poolId || !hasApi()) return;
+    let alive = true;
+    void adminLogin()
+      .then(({ token }) => api<PoolInfo>(`/rides/pools/${encodeURIComponent(poolId)}`, { token }))
+      .then((row) => {
+        if (alive) setPool(row);
+      })
+      .catch((err) => {
+        if (alive) setPoolError(err instanceof Error ? err.message : "Could not load the Along car");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [poolId, ride?.id]);
 
   async function applyStage(status: "completed" | "cancelled") {
     if (!ride || busy) return;
@@ -161,6 +207,40 @@ export function RideDetailDialog({
                   {ride.driver?.phone ? ` (${ride.driver.phone})` : ride.driverId ? ` (${ride.driverId})` : ""}
                 </Typography>
               </Box>
+              {alongRide ? (
+                <Box>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.4 }}>
+                    <Typography sx={{ fontWeight: 700, fontSize: 13 }}>Shared ride (Along)</Typography>
+                    <Pill tone="warn">Pool</Pill>
+                  </Box>
+                  <Typography sx={{ fontSize: 14 }}>
+                    Pool {poolId || "not recorded"}
+                    {ride.seatIndex != null && ride.seatIndex >= 0 ? ` · seat ${ride.seatIndex + 1}` : ""}
+                    {pool ? ` · ${pool.seatsTaken ?? 0} of ${pool.capacity ?? 3} seats taken` : ""}
+                  </Typography>
+                  {pool ? (
+                    <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+                      {titleCase(pool.status || "open")} · {pool.rideIds?.length ?? 0} seat booking(s) · driver{" "}
+                      {pool.driverId || "not assigned yet"}
+                    </Typography>
+                  ) : poolError ? (
+                    <Typography color="text.secondary" sx={{ fontSize: 13 }}>{poolError}</Typography>
+                  ) : poolId && hasApi() ? (
+                    <Typography color="text.secondary" sx={{ fontSize: 13 }}>Loading pool seats…</Typography>
+                  ) : null}
+                  {pool?.rideIds?.length ? (
+                    <Typography color="text.secondary" sx={{ fontSize: 12, fontFamily: "ui-monospace, monospace", wordBreak: "break-all" }}>
+                      Seats: {pool.rideIds.join(", ")}
+                    </Typography>
+                  ) : null}
+                  {pool?.updatedAt ? (
+                    <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+                      Pool last moved{" "}
+                      {new Date(pool.updatedAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}
+                    </Typography>
+                  ) : null}
+                </Box>
+              ) : null}
               <Box>
                 <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>Route</Typography>
                 <Typography sx={{ fontSize: 14 }}>
@@ -348,6 +428,16 @@ export function RidesView() {
                   </TableCell>
                   <TableCell>
                     {labelOf(ride.pickup)} → {labelOf(ride.dropoff)}
+                    {isAlongRide(ride) ? (
+                      <Box sx={{ mt: 0.5, display: "flex", gap: 0.5, alignItems: "center", flexWrap: "wrap" }}>
+                        <Pill tone="warn">Along pool</Pill>
+                        {ride.poolId ? (
+                          <Typography component="span" sx={{ fontSize: 11, color: "text.secondary", fontFamily: "ui-monospace, monospace" }}>
+                            {ride.poolId}
+                          </Typography>
+                        ) : null}
+                      </Box>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     {ride.customer?.name || ride.customerId}
