@@ -29,6 +29,17 @@ export class HealthController {
         this.config.get<string>('GOOGLE_CLIENT_ID_IOS') ||
         this.config.get<string>('GOOGLE_CLIENT_ID_ANDROID'),
       ),
+      dojah: Boolean(
+        this.config.get<string>('DOJAH_APP_ID')?.trim() &&
+          this.config.get<string>('DOJAH_SECRET_KEY')?.trim(),
+      ),
+      dojahLive:
+        (this.config.get<string>('DOJAH_BASE_URL') || '')
+          .toLowerCase()
+          .includes('api.dojah.io') ||
+        (this.config.get<string>('DOJAH_SECRET_KEY') || '')
+          .toLowerCase()
+          .startsWith('prod_'),
       formula: 'Fare = B + (D × Rd) + (T × Rt) + E',
     };
   }

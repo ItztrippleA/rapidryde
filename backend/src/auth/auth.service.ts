@@ -48,8 +48,29 @@ export class AuthService implements OnModuleInit {
 
   async onModuleInit() {
     await this.ensureAdmin();
-    const clientId = this.config.get<string>('GOOGLE_CLIENT_ID_WEB')?.trim();
-    if (clientId) this.googleClient = new OAuth2Client(clientId);
+    const audiences = this.googleAudiences();
+    if (audiences.length) this.googleClient = new OAuth2Client(audiences[0]);
+  }
+
+  /** All Google OAuth client IDs that may mint ID tokens (customer + driver apps). */
+  private googleAudiences(): string[] {
+    const keys = [
+      'GOOGLE_CLIENT_ID_WEB',
+      'GOOGLE_CLIENT_ID_IOS',
+      'GOOGLE_CLIENT_ID_ANDROID',
+    ] as const;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const key of keys) {
+      const raw = this.config.get<string>(key) || '';
+      for (const part of raw.split(/[,\s]+/)) {
+        const id = part.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
   }
 
   private async ensureAdmin() {
@@ -260,13 +281,7 @@ export class AuthService implements OnModuleInit {
       throw new UnauthorizedException('Invalid role');
     }
 
-    const audiences = [
-      this.config.get<string>('GOOGLE_CLIENT_ID_WEB'),
-      this.config.get<string>('GOOGLE_CLIENT_ID_IOS'),
-      this.config.get<string>('GOOGLE_CLIENT_ID_ANDROID'),
-    ]
-      .map((v) => v?.trim())
-      .filter((v): v is string => Boolean(v));
+    const audiences = this.googleAudiences();
 
     if (!audiences.length) {
       throw new UnauthorizedException('Google Sign-In is not configured');
