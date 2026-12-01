@@ -27,6 +27,11 @@ import type {
   StoredUser,
   TripIssue,
 } from './types';
+import type {
+  LedgerEntry,
+  PaymentRecord,
+  WalletAccount,
+} from '../wallet/wallet.types';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -128,7 +133,8 @@ CREATE TABLE IF NOT EXISTS driver_presence (
   destination_label TEXT,
   destination_lat DOUBLE PRECISION,
   destination_lng DOUBLE PRECISION,
-  destination_radius_km DOUBLE PRECISION NOT NULL DEFAULT 8
+  destination_radius_km DOUBLE PRECISION NOT NULL DEFAULT 8,
+  destination_expires_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS driver_presence_status_idx ON driver_presence (status);
 CREATE INDEX IF NOT EXISTS driver_presence_city_idx ON driver_presence (city);
@@ -149,6 +155,7 @@ ALTER TABLE driver_presence ADD COLUMN IF NOT EXISTS destination_label TEXT;
 ALTER TABLE driver_presence ADD COLUMN IF NOT EXISTS destination_lat DOUBLE PRECISION;
 ALTER TABLE driver_presence ADD COLUMN IF NOT EXISTS destination_lng DOUBLE PRECISION;
 ALTER TABLE driver_presence ADD COLUMN IF NOT EXISTS destination_radius_km DOUBLE PRECISION NOT NULL DEFAULT 8;
+ALTER TABLE driver_presence ADD COLUMN IF NOT EXISTS destination_expires_at BIGINT;
 ALTER TABLE driver_presence ADD COLUMN IF NOT EXISTS along_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS ride_pools (
@@ -310,6 +317,45 @@ CREATE TABLE IF NOT EXISTS support_threads (
 CREATE INDEX IF NOT EXISTS support_updated_idx ON support_threads (updated_at DESC);
 CREATE INDEX IF NOT EXISTS support_party_idx ON support_threads (party, party_id);
 CREATE INDEX IF NOT EXISTS support_status_idx ON support_threads (status);
+
+CREATE TABLE IF NOT EXISTS wallet_accounts (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  balance BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'NGN',
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_entries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ride_id TEXT,
+  kind TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'posted',
+  idempotency_key TEXT NOT NULL,
+  meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ledger_idem_uidx ON ledger_entries (idempotency_key);
+CREATE INDEX IF NOT EXISTS ledger_user_idx ON ledger_entries (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ledger_ride_idx ON ledger_entries (ride_id);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id TEXT PRIMARY KEY,
+  ride_id TEXT,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  method TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'internal',
+  provider_ref TEXT UNIQUE,
+  amount BIGINT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  raw JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS payments_ride_idx ON payments (ride_id);
+CREATE INDEX IF NOT EXISTS payments_user_idx ON payments (user_id, created_at DESC);
 `;
 
 @Injectable()
@@ -1207,6 +1253,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     destinationLat?: number | null;
     destinationLng?: number | null;
     destinationRadiusKm?: number | null;
+    destinationExpiresAt?: number | null;
     alongEnabled?: boolean | null;
   }) {
     const now = Date.now();
@@ -1236,14 +1283,19 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       : null;
     const destinationRadiusKm =
       row.destinationRadiusKm ?? current?.destinationRadiusKm ?? 8;
+    const destinationExpiresAt = destinationEnabled
+      ? row.destinationExpiresAt !== undefined
+        ? row.destinationExpiresAt
+        : (current?.destinationExpiresAt ?? null)
+      : null;
     const alongEnabled = row.alongEnabled ?? current?.alongEnabled ?? false;
     await this.pool.query(
       `INSERT INTO driver_presence (
          driver_id, status, city, latitude, longitude, heading, active_ride_id, pool_id, online, last_seen_at,
          max_dispatch_radius_km, expand_radius_when_idle, effective_radius_km,
-         destination_enabled, destination_label, destination_lat, destination_lng, destination_radius_km,
+         destination_enabled, destination_label, destination_lat, destination_lng, destination_radius_km, destination_expires_at,
          along_enabled
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        ON CONFLICT (driver_id) DO UPDATE SET
          status = EXCLUDED.status,
          city = COALESCE(EXCLUDED.city, driver_presence.city),
@@ -1262,6 +1314,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
          destination_lat = EXCLUDED.destination_lat,
          destination_lng = EXCLUDED.destination_lng,
          destination_radius_km = EXCLUDED.destination_radius_km,
+         destination_expires_at = EXCLUDED.destination_expires_at,
          along_enabled = EXCLUDED.along_enabled`,
       [
         row.driverId,
@@ -1282,6 +1335,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         destinationLat,
         destinationLng,
         destinationRadiusKm,
+        destinationExpiresAt,
         alongEnabled,
       ],
     );
@@ -1345,6 +1399,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     destinationLat?: number | null;
     destinationLng?: number | null;
     destinationRadiusKm?: number | null;
+    destinationExpiresAt?: number | null;
     alongEnabled?: boolean | null;
   }) {
     const current = await this.getPresence(row.driverId);
@@ -1373,6 +1428,11 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       : null;
     const destinationRadiusKm =
       row.destinationRadiusKm ?? current?.destinationRadiusKm ?? 8;
+    const destinationExpiresAt = destinationEnabled
+      ? row.destinationExpiresAt !== undefined
+        ? row.destinationExpiresAt
+        : (current?.destinationExpiresAt ?? null)
+      : null;
     const alongEnabled = row.alongEnabled ?? current?.alongEnabled ?? false;
     const now = Date.now();
     const city = (row.city || current?.city || 'abuja').toLowerCase();
@@ -1380,9 +1440,9 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       `INSERT INTO driver_presence (
          driver_id, status, city, latitude, longitude, heading, active_ride_id, pool_id, online, last_seen_at,
          max_dispatch_radius_km, expand_radius_when_idle, effective_radius_km,
-         destination_enabled, destination_label, destination_lat, destination_lng, destination_radius_km,
+         destination_enabled, destination_label, destination_lat, destination_lng, destination_radius_km, destination_expires_at,
          along_enabled
-       ) VALUES ($1,'available',$2,$3,$4,$5,NULL,NULL,TRUE,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       ) VALUES ($1,'available',$2,$3,$4,$5,NULL,NULL,TRUE,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        ON CONFLICT (driver_id) DO UPDATE SET
          status = CASE
            WHEN driver_presence.status IN ('on_trip', 'busy') THEN driver_presence.status
@@ -1410,6 +1470,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
          destination_lat = EXCLUDED.destination_lat,
          destination_lng = EXCLUDED.destination_lng,
          destination_radius_km = EXCLUDED.destination_radius_km,
+         destination_expires_at = EXCLUDED.destination_expires_at,
          along_enabled = EXCLUDED.along_enabled`,
       [
         row.driverId,
@@ -1426,6 +1487,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         destinationLat,
         destinationLng,
         destinationRadiusKm,
+        destinationExpiresAt,
         alongEnabled,
       ],
     );
@@ -1444,6 +1506,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       destinationLat?: number | null;
       destinationLng?: number | null;
       destinationRadiusKm?: number | null;
+      destinationExpiresAt?: number | null;
       alongEnabled?: boolean | null;
     },
   ) {
@@ -1466,6 +1529,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         destinationLat: body.destinationLat,
         destinationLng: body.destinationLng,
         destinationRadiusKm: body.destinationRadiusKm,
+        destinationExpiresAt: body.destinationExpiresAt,
         alongEnabled: body.alongEnabled,
       });
     }
@@ -1494,6 +1558,11 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       : null;
     const destinationRadiusKm =
       body.destinationRadiusKm ?? current.destinationRadiusKm ?? 8;
+    const destinationExpiresAt = destinationEnabled
+      ? body.destinationExpiresAt !== undefined
+        ? body.destinationExpiresAt
+        : (current.destinationExpiresAt ?? null)
+      : null;
     const alongEnabled =
       body.alongEnabled != null
         ? Boolean(body.alongEnabled)
@@ -1508,7 +1577,8 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
          destination_lat = $7,
          destination_lng = $8,
          destination_radius_km = $9,
-         along_enabled = $10
+         destination_expires_at = $10,
+         along_enabled = $11
        WHERE driver_id = $1`,
       [
         driverId,
@@ -1520,6 +1590,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         destinationLat,
         destinationLng,
         destinationRadiusKm,
+        destinationExpiresAt,
         alongEnabled,
       ],
     );
@@ -1591,6 +1662,16 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
   }
 
   private mapPresence(row: QueryResultRow) {
+    const destinationExpiresAt =
+      row.destination_expires_at != null
+        ? Number(row.destination_expires_at)
+        : null;
+    // A destination without a future midnight expiry is spent: the filter is a
+    // daily commute tool, not a standing preference.
+    const destinationOn =
+      Boolean(row.destination_enabled) &&
+      destinationExpiresAt != null &&
+      destinationExpiresAt > Date.now();
     return {
       driverId: row.driver_id as string,
       status: row.status as 'offline' | 'available' | 'on_trip' | 'busy',
@@ -1613,16 +1694,23 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
           : row.max_dispatch_radius_km != null
             ? Number(row.max_dispatch_radius_km)
             : 10,
-      destinationEnabled: Boolean(row.destination_enabled),
-      destinationLabel: (row.destination_label as string) || null,
+      destinationEnabled: destinationOn,
+      destinationLabel: destinationOn
+        ? (row.destination_label as string) || null
+        : null,
       destinationLat:
-        row.destination_lat != null ? Number(row.destination_lat) : null,
+        destinationOn && row.destination_lat != null
+          ? Number(row.destination_lat)
+          : null,
       destinationLng:
-        row.destination_lng != null ? Number(row.destination_lng) : null,
+        destinationOn && row.destination_lng != null
+          ? Number(row.destination_lng)
+          : null,
       destinationRadiusKm:
         row.destination_radius_km != null
           ? Number(row.destination_radius_km)
           : 8,
+      destinationExpiresAt: destinationOn ? destinationExpiresAt : null,
       alongEnabled: Boolean(row.along_enabled),
     };
   }
@@ -2097,5 +2185,206 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       updatedAt: Number(row.updated_at),
       createdAt: Number(row.created_at),
     };
+  }
+
+  // ---- wallet + ledger --------------------------------------------------
+
+  private mapLedgerEntry(row: QueryResultRow): LedgerEntry {
+    return {
+      id: row.id as string,
+      userId: row.user_id as string,
+      rideId: (row.ride_id as string) || null,
+      kind: row.kind as LedgerEntry['kind'],
+      direction: row.direction as LedgerEntry['direction'],
+      amount: Number(row.amount),
+      status: row.status as LedgerEntry['status'],
+      idempotencyKey: row.idempotency_key as string,
+      meta: (row.meta as Record<string, unknown>) || {},
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  async getWallet(userId: string): Promise<WalletAccount> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM wallet_accounts WHERE user_id = $1`,
+      [userId],
+    );
+    if (!rows[0]) {
+      return { userId, balance: 0, currency: 'NGN', updatedAt: Date.now() };
+    }
+    return {
+      userId: rows[0].user_id as string,
+      balance: Number(rows[0].balance),
+      currency: (rows[0].currency as string) || 'NGN',
+      updatedAt: Number(rows[0].updated_at),
+    };
+  }
+
+  async listLedger(userId: string, limit = 50): Promise<LedgerEntry[]> {
+    const take = Math.min(200, Math.max(1, limit));
+    const { rows } = await this.pool.query(
+      `SELECT * FROM ledger_entries WHERE user_id = $1
+       ORDER BY created_at DESC, id DESC LIMIT $2`,
+      [userId, take],
+    );
+    return rows.map((row) => this.mapLedgerEntry(row));
+  }
+
+  async listLedgerForRide(rideId: string): Promise<LedgerEntry[]> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM ledger_entries WHERE ride_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [rideId],
+    );
+    return rows.map((row) => this.mapLedgerEntry(row));
+  }
+
+  /**
+   * Insert one ledger line and move the wallet balance inside one transaction.
+   * A repeated idempotency key returns the original line and leaves the balance
+   * untouched, so queued retries and duplicate webhooks are safe.
+   */
+  async postLedgerEntry(entry: {
+    id: string;
+    userId: string;
+    rideId: string | null;
+    kind: string;
+    direction: 'credit' | 'debit';
+    amount: number;
+    status: string;
+    idempotencyKey: string;
+    meta: Record<string, unknown>;
+    createdAt: number;
+  }): Promise<{ entry: LedgerEntry; created: boolean; balance: number }> {
+    const delta = entry.direction === 'credit' ? entry.amount : -entry.amount;
+    return this.withTx(async (client) => {
+      const inserted = await client.query(
+        `INSERT INTO ledger_entries (
+           id, user_id, ride_id, kind, direction, amount, status, idempotency_key, meta, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)
+         ON CONFLICT (idempotency_key) DO NOTHING
+         RETURNING *`,
+        [
+          entry.id,
+          entry.userId,
+          entry.rideId,
+          entry.kind,
+          entry.direction,
+          entry.amount,
+          entry.status,
+          entry.idempotencyKey,
+          JSON.stringify(entry.meta || {}),
+          entry.createdAt,
+        ],
+      );
+
+      if (!inserted.rowCount) {
+        const existing = await client.query(
+          `SELECT * FROM ledger_entries WHERE idempotency_key = $1`,
+          [entry.idempotencyKey],
+        );
+        const wallet = await client.query(
+          `SELECT balance FROM wallet_accounts WHERE user_id = $1`,
+          [entry.userId],
+        );
+        return {
+          entry: this.mapLedgerEntry(existing.rows[0]),
+          created: false,
+          balance: wallet.rows[0] ? Number(wallet.rows[0].balance) : 0,
+        };
+      }
+
+      const wallet = await client.query(
+        `INSERT INTO wallet_accounts (user_id, balance, currency, updated_at)
+         VALUES ($1, $2, 'NGN', $3)
+         ON CONFLICT (user_id) DO UPDATE SET
+           balance = wallet_accounts.balance + EXCLUDED.balance,
+           updated_at = EXCLUDED.updated_at
+         RETURNING balance`,
+        [entry.userId, delta, Date.now()],
+      );
+
+      return {
+        entry: this.mapLedgerEntry(inserted.rows[0]),
+        created: true,
+        balance: Number(wallet.rows[0].balance),
+      };
+    });
+  }
+
+  async upsertPayment(row: {
+    id: string;
+    rideId: string | null;
+    userId: string;
+    method: string;
+    provider: string;
+    providerRef: string | null;
+    amount: number;
+    status: string;
+    raw: Record<string, unknown>;
+    createdAt: number;
+    updatedAt: number;
+  }) {
+    await this.pool.query(
+      `INSERT INTO payments (
+         id, ride_id, user_id, method, provider, provider_ref, amount, status, raw, created_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
+       ON CONFLICT (id) DO UPDATE SET
+         provider_ref = EXCLUDED.provider_ref,
+         amount = EXCLUDED.amount,
+         status = EXCLUDED.status,
+         raw = EXCLUDED.raw,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        row.id,
+        row.rideId,
+        row.userId,
+        row.method,
+        row.provider,
+        row.providerRef,
+        row.amount,
+        row.status,
+        JSON.stringify(row.raw || {}),
+        row.createdAt,
+        row.updatedAt,
+      ],
+    );
+  }
+
+  async getPaymentByRef(reference: string): Promise<PaymentRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM payments WHERE provider_ref = $1 LIMIT 1`,
+      [reference],
+    );
+    return rows[0] ? this.mapPayment(rows[0]) : null;
+  }
+
+  private mapPayment(row: QueryResultRow): PaymentRecord {
+    return {
+      id: row.id as string,
+      rideId: (row.ride_id as string) || null,
+      userId: row.user_id as string,
+      method: row.method as string,
+      provider: row.provider as string,
+      providerRef: (row.provider_ref as string) || null,
+      amount: Number(row.amount),
+      status: row.status as PaymentRecord['status'],
+      raw: (row.raw as Record<string, unknown>) || {},
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  async setPaymentStatus(
+    id: string,
+    status: string,
+    raw?: Record<string, unknown>,
+  ) {
+    await this.pool.query(
+      `UPDATE payments
+       SET status = $2, raw = COALESCE($3::jsonb, raw), updated_at = $4
+       WHERE id = $1`,
+      [id, status, raw ? JSON.stringify(raw) : null, Date.now()],
+    );
   }
 }

@@ -504,6 +504,10 @@ export class RidesService {
           )
         : true;
 
+      // Destination is a gate: a trip heading away from the driver's destination
+      // is never offered, even when it is inside their range.
+      if (destReady && !onWay) continue;
+
       const app = await this.store.getDriverApplication(driver.driverId);
       const bits = vehicleBits(app?.vehicle);
       if (!driverServesClass(bits.classId, ride.classId)) continue;
@@ -675,6 +679,8 @@ export class RidesService {
           )
         : true;
 
+      if (destReady && !onWay) continue;
+
       catchUps.push({
         ride,
         rideAlong,
@@ -797,6 +803,7 @@ export class RidesService {
               { nearKm: Number(presence.destinationRadiusKm ?? 8) },
             )
           : true;
+        if (destReady && !onWay) return null;
         const pickupMin = Math.max(1, Math.round((km / 25) * 60));
         return {
           id: ride.id,

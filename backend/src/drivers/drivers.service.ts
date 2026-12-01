@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { alongDestination, kmBetween } from '../lib/geo';
+import { alongDestination, endOfDayMs, kmBetween } from '../lib/geo';
 import { suggestVehicleClass } from '../lib/vehicle-class';
 import { PgStore } from '../storage/pg-store';
 import type { DriverApplication, StoredUser } from '../storage/types';
@@ -16,6 +16,7 @@ type DestinationPrefs = {
   destinationLat?: number | null;
   destinationLng?: number | null;
   destinationRadiusKm?: number | null;
+  destinationExpiresAt?: number | null;
   alongEnabled?: boolean;
 };
 
@@ -75,6 +76,7 @@ export class DriversService {
       destinationLat: body.destinationLat,
       destinationLng: body.destinationLng,
       destinationRadiusKm: body.destinationRadiusKm,
+      destinationExpiresAt: this.expiryFor(body),
       alongEnabled: body.alongEnabled,
     });
   }
@@ -96,8 +98,22 @@ export class DriversService {
       destinationLat: body.destinationLat,
       destinationLng: body.destinationLng,
       destinationRadiusKm: body.destinationRadiusKm,
+      destinationExpiresAt: this.expiryFor(body),
       alongEnabled: body.alongEnabled,
     });
+  }
+
+  /** A destination never outlives tonight: the server's Lagos midnight wins. */
+  private expiryFor(body: DestinationPrefs) {
+    if (body.destinationEnabled === true) {
+      const midnight = endOfDayMs();
+      const requested = Number(body.destinationExpiresAt);
+      return Number.isFinite(requested) && requested > 0
+        ? Math.min(requested, midnight)
+        : midnight;
+    }
+    if (body.destinationEnabled === false) return null;
+    return body.destinationExpiresAt;
   }
 
   async goOffline(driverId: string) {
@@ -119,6 +135,7 @@ export class DriversService {
       destinationLat: current?.destinationLat ?? null,
       destinationLng: current?.destinationLng ?? null,
       destinationRadiusKm: current?.destinationRadiusKm ?? null,
+      destinationExpiresAt: current?.destinationExpiresAt ?? null,
       maxDispatchRadiusKm: current?.maxDispatchRadiusKm ?? null,
       expandRadiusWhenIdle: current?.expandRadiusWhenIdle ?? null,
       effectiveRadiusKm: current?.effectiveRadiusKm ?? null,
@@ -170,6 +187,7 @@ export class DriversService {
       destinationLat: current?.destinationLat ?? null,
       destinationLng: current?.destinationLng ?? null,
       destinationRadiusKm: current?.destinationRadiusKm ?? null,
+      destinationExpiresAt: current?.destinationExpiresAt ?? null,
       maxDispatchRadiusKm: current?.maxDispatchRadiusKm ?? null,
       expandRadiusWhenIdle: current?.expandRadiusWhenIdle ?? null,
       effectiveRadiusKm: current?.effectiveRadiusKm ?? null,
@@ -196,6 +214,7 @@ export class DriversService {
         destinationLat: null,
         destinationLng: null,
         destinationRadiusKm: 8,
+        destinationExpiresAt: null,
         maxDispatchRadiusKm: 10,
         expandRadiusWhenIdle: false,
         effectiveRadiusKm: 10,
@@ -367,8 +386,15 @@ export class DriversService {
               destinationLabel: driver.destinationLabel ?? null,
               alongEnabled: alongOn,
               alongRoute,
-              // Destination prefers on-way trips but does not hide normal Rydes.
-              canSee: inRange && alongOk,
+              // Destination is a gate: off-corridor trips never reach the driver.
+              canSee: inRange && alongOk && (!destReady || alongRoute),
+              blockedBy: !inRange
+                ? ('range' as const)
+                : !alongOk
+                  ? ('along' as const)
+                  : destReady && !alongRoute
+                    ? ('destination' as const)
+                    : null,
               shortfallKm: Math.max(0, Math.ceil(rounded - radius)),
             };
           })

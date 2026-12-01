@@ -1,5 +1,16 @@
 export type LatLng = { latitude: number; longitude: number };
 
+/**
+ * Next midnight in Nigeria (fixed UTC+1, no DST), as epoch ms.
+ * Destination filters expire at the end of the driver's day.
+ */
+export function endOfDayMs(now = Date.now()) {
+  const offsetMs = 60 * 60 * 1000;
+  const dayMs = 24 * 60 * 60 * 1000;
+  const local = now + offsetMs;
+  return Math.floor(local / dayMs) * dayMs + dayMs - offsetMs;
+}
+
 export function kmBetween(a: LatLng, b: LatLng) {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const earthKm = 6371;

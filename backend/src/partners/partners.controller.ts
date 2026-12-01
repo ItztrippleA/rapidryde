@@ -47,13 +47,6 @@ class BvnDto {
   bvn!: string;
 }
 
-class FundDto {
-  @Type(() => Number)
-  @IsNumber()
-  @Min(100)
-  amount!: number;
-}
-
 /**
  * Partner-facing routes from the mobile contract.
  * NIN + face runs live via Dojah (no raw NIN/selfie stored). Bank/BVN still enqueue.
@@ -96,14 +89,5 @@ export class PartnersController {
       payload: { bvn: body.bvn },
     });
     return { status: 'pending' };
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Post('wallet/fund')
-  async fund(@Req() req: { user: JwtPayload }, @Body() body: FundDto) {
-    await this.jobs.enqueue('ledger.settle', {
-      rideId: `fund_${req.user.sub}_${body.amount}`,
-    });
-    return { balance: body.amount };
   }
 }

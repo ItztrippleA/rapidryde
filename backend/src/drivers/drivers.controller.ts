@@ -88,6 +88,11 @@ class PresenceDto {
   destinationRadiusKm?: number;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  destinationExpiresAt?: number;
+
+  @IsOptional()
   @IsBoolean()
   alongEnabled?: boolean;
 }
@@ -135,6 +140,11 @@ class PreferencesDto {
   @Min(2)
   @Max(30)
   destinationRadiusKm?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  destinationExpiresAt?: number;
 
   @IsOptional()
   @IsBoolean()
