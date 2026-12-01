@@ -42,6 +42,12 @@ type LiveDriver = {
   accountStatus?: string;
   maxDispatchRadiusKm?: number;
   effectiveRadiusKm?: number;
+  destinationEnabled?: boolean;
+  destinationLabel?: string | null;
+  destinationLat?: number | null;
+  destinationLng?: number | null;
+  destinationRadiusKm?: number | null;
+  destinationExpiresAt?: number | null;
 };
 
 type LookingDriver = {
@@ -54,6 +60,9 @@ type LookingDriver = {
   maxDispatchRadiusKm: number;
   effectiveRadiusKm: number;
   canSee: boolean;
+  blockedBy?: "range" | "destination" | "along" | null;
+  destinationEnabled?: boolean;
+  destinationLabel?: string | null;
   shortfallKm: number;
 };
 
@@ -506,6 +515,12 @@ export function MapView() {
       poolId: liveMatch.poolId,
       lastSeenAt: liveMatch.lastSeenAt,
       accountStatus: liveMatch.accountStatus,
+      destinationEnabled: liveMatch.destinationEnabled,
+      destinationLabel: liveMatch.destinationLabel,
+      destinationLat: liveMatch.destinationLat,
+      destinationLng: liveMatch.destinationLng,
+      destinationRadiusKm: liveMatch.destinationRadiusKm,
+      destinationExpiresAt: liveMatch.destinationExpiresAt,
     };
   }, [selected, live]);
 
@@ -702,6 +717,14 @@ export function MapView() {
                 {peekDriver.phone} · {peekDriver.status}
                 {formatBearing(peekDriver.heading) ? ` · ${formatBearing(peekDriver.heading)}` : ""}
               </Typography>
+              {peekDriver.destinationEnabled && peekDriver.destinationLabel ? (
+                <Typography sx={{ fontSize: 12, fontWeight: 700, color: "primary.main", mt: 0.75 }}>
+                  Toward {peekDriver.destinationLabel.split(",")[0]}
+                  {peekDriver.destinationExpiresAt
+                    ? ` · until ${new Date(peekDriver.destinationExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                    : ""}
+                </Typography>
+              ) : null}
               <Button size="small" sx={{ mt: 1 }} onClick={() => setPeekOpen(true)}>
                 Open details
               </Button>
@@ -778,7 +801,11 @@ export function MapView() {
                         <Pill tone={closest.canSee ? "ok" : "warn"}>
                           {closest.canSee
                             ? `Sees · ${closest.effectiveRadiusKm} km`
-                            : `Blocked · needs ${closest.shortfallKm + closest.effectiveRadiusKm} km`}
+                            : closest.blockedBy === "destination"
+                              ? `Blocked · toward ${(closest.destinationLabel || "their destination").split(",")[0]}`
+                              : closest.blockedBy === "along"
+                                ? "Blocked · Along only"
+                                : `Blocked · needs ${closest.shortfallKm + closest.effectiveRadiusKm} km`}
                         </Pill>
                       ) : (
                         "—"
@@ -786,7 +813,7 @@ export function MapView() {
                     </TableCell>
                     <TableCell align="right" onClick={(event) => event.stopPropagation()}>
                       <Box sx={{ display: "flex", gap: 0.75, justifyContent: "flex-end", flexWrap: "wrap" }}>
-                        {blocked && closest ? (
+                        {blocked && closest && closest.blockedBy !== "destination" ? (
                           <Button
                             size="small"
                             variant="outlined"

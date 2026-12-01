@@ -33,6 +33,12 @@ export type PeekDriver = {
   accountStatus?: string;
   rating?: number;
   trips?: number;
+  destinationEnabled?: boolean;
+  destinationLabel?: string | null;
+  destinationLat?: number | null;
+  destinationLng?: number | null;
+  destinationRadiusKm?: number | null;
+  destinationExpiresAt?: number | null;
 };
 
 export type PeekRide = {
@@ -284,6 +290,18 @@ export function DriverPeek({
 }) {
   if (!driver) return null;
   const bearing = formatBearing(driver.heading);
+  const destination =
+    driver.destinationEnabled && driver.destinationLabel
+      ? [
+          driver.destinationLabel,
+          driver.destinationRadiusKm ? `${driver.destinationRadiusKm} km radius` : null,
+          driver.destinationExpiresAt
+            ? `until ${new Date(driver.destinationExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null;
   const onTrip = driver.status === "on_trip" || driver.status === "busy" || Boolean(driver.activeRideId) || Boolean(ride);
 
   return (
@@ -324,6 +342,7 @@ export function DriverPeek({
             }
           />
           <Row label="Heading" value={bearing} />
+          <Row label="Destination" value={destination} />
           <Row
             label="Last seen"
             value={driver.lastSeenAt ? new Date(driver.lastSeenAt).toLocaleString() : null}
