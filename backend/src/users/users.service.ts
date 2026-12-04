@@ -305,6 +305,7 @@ export class UsersService {
       ninStatus,
       identityStatus: identity.status || 'missing',
       maskedNin: identity.maskedNin || null,
+      slipUrl: identity.slipUrl || null,
       status: accountStatus,
       rating: 5,
       trips: 0,

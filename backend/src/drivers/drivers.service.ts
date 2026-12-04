@@ -6,7 +6,11 @@ import {
 import { alongDestination, endOfDayMs, kmBetween } from '../lib/geo';
 import { suggestVehicleClass } from '../lib/vehicle-class';
 import { PgStore } from '../storage/pg-store';
-import type { DriverApplication, StoredUser } from '../storage/types';
+import type {
+  DriverApplication,
+  StoredUser,
+  UserIdentity,
+} from '../storage/types';
 
 export type DriverDutyStatus = 'offline' | 'available' | 'on_trip' | 'busy';
 
@@ -572,6 +576,10 @@ export class DriversService {
           textField(identity.failureReason) ||
           null,
         provider: userIdentity.provider || textField(identity.provider) || null,
+        slipUrl:
+          userIdentity.slipUrl ||
+          textField(identity.slipUrl, identity.slipUri) ||
+          null,
         slipAttached: Boolean(
           userIdentity.slipAttached || identity.slipAttached,
         ),
@@ -751,11 +759,24 @@ export class DriversService {
         updatedAt: Date.now(),
       } satisfies DriverApplication);
 
+    const identityApprovedAt = Date.now();
+    const identity: UserIdentity = { ...(user.identity || {}) };
+    if (decision === 'approve' && identity.maskedNin && identity.status !== 'approved') {
+      identity.status = 'approved';
+      identity.provider = identity.provider || 'manual';
+      identity.verifiedAt = identityApprovedAt;
+      identity.updatedAt = identityApprovedAt;
+    }
+
     const next: DriverApplication = {
       ...current,
       status: decision === 'approve' ? 'approved' : 'rejected',
       updatedAt: Date.now(),
       submittedAt: current.submittedAt || Date.now(),
+      identity:
+        decision === 'approve' && identity.status === 'approved'
+          ? { ...current.identity, status: 'approved', verifiedAt: identityApprovedAt }
+          : current.identity,
       inspection: {
         ...current.inspection,
         ...(note ? { reviewNote: note } : {}),
@@ -766,10 +787,12 @@ export class DriversService {
     await this.store.upsertUser({
       ...user,
       status: decision === 'approve' ? 'active' : 'under_review',
+      identity,
     });
     return this.summarizeApplication(next, {
       ...user,
       status: decision === 'approve' ? 'active' : 'under_review',
+      identity,
     });
   }
 }

@@ -9,6 +9,8 @@ import type { RideSession } from '../rides/ride.types';
 /** Masked NIN / KYC state for customers and drivers. Full NIN is never stored. */
 export type UserIdentity = {
   maskedNin?: string;
+  /** Uploaded NIN slip / NIN photo URL, kept for manual review. */
+  slipUrl?: string;
   slipAttached?: boolean;
   status?: 'empty' | 'pending' | 'approved' | 'rejected';
   failureReason?: string;

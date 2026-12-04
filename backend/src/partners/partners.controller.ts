@@ -26,6 +26,11 @@ class NinDto {
   @IsBoolean()
   slipAttached?: boolean;
 
+  /** Cloudinary URL of the uploaded NIN slip, for manual review. */
+  @IsOptional()
+  @IsString()
+  slipUrl?: string;
+
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
@@ -65,6 +70,7 @@ export class PartnersController {
       nin: body.nin,
       selfieImage: body.selfieImage,
       slipAttached: body.slipAttached,
+      slipUrl: body.slipUrl,
       threshold: body.threshold,
     });
   }

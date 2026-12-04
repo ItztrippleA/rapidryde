@@ -7,7 +7,11 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PgStore } from '../storage/pg-store';
-import type { DriverApplication, UserIdentity } from '../storage/types';
+import type {
+  DriverApplication,
+  StoredUser,
+  UserIdentity,
+} from '../storage/types';
 import { DojahService } from './dojah.service';
 import { hashNin } from './nin-hash';
 
@@ -22,7 +26,9 @@ export class KycService {
   ) {}
 
   /**
-   * NIN verify via Dojah, with uniqueness:
+   * NIN check. Default is manual review: store the masked NIN + uploaded-photo
+   * flag and leave the account pending. With KYC_AUTO_VERIFY=true, verify via
+   * Dojah with uniqueness:
    * - same NIN cannot verify on two accounts
    * - same face cannot enroll on two accounts (when selfie is provided)
    *
@@ -34,6 +40,7 @@ export class KycService {
       nin: string;
       selfieImage?: string;
       slipAttached?: boolean;
+      slipUrl?: string;
       threshold?: number;
     },
   ) {
@@ -42,14 +49,26 @@ export class KycService {
       throw new BadRequestException('Enter a valid 11-digit NIN.');
     }
 
+    const user = await this.store.findUserById(userId);
+    if (!user) throw new NotFoundException('User not found');
+
+    // Temporary manual-review path: collect the NIN + uploaded NIN photo and
+    // leave the account pending. Dojah face search/enrolment is off because
+    // 1:N matches were rejecting distinct faces on production. Set
+    // KYC_AUTO_VERIFY=true to restore the automated Dojah path.
+    if (!this.autoVerifyEnabled()) {
+      return this.recordForReview(user, {
+        nin,
+        slipAttached: Boolean(input.slipAttached),
+        slipUrl: input.slipUrl,
+      });
+    }
+
     const selfie = input.selfieImage?.trim() || '';
     const allowWithoutSelfie = this.allowNinWithoutSelfie();
     if (!selfie && !allowWithoutSelfie) {
       throw new BadRequestException('Take a clear selfie to continue.');
     }
-
-    const user = await this.store.findUserById(userId);
-    if (!user) throw new NotFoundException('User not found');
 
     const ninHash = hashNin(nin, this.ninPepper());
     const sandboxNin = this.isDevSandboxNin(nin);
@@ -202,6 +221,62 @@ export class KycService {
     return payload;
   }
 
+  /** Automated NIN + face checks are opt-in until the Dojah collisions are fixed. */
+  private autoVerifyEnabled() {
+    return this.config.get<string>('KYC_AUTO_VERIFY') === 'true';
+  }
+
+  /** Store the submission as pending and let the desk verify it by hand. */
+  private async recordForReview(
+    user: StoredUser,
+    input: { nin: string; slipAttached: boolean; slipUrl?: string },
+  ) {
+    const identity: UserIdentity = {
+      maskedNin: maskNin(input.nin),
+      slipUrl: input.slipUrl?.trim() || undefined,
+      slipAttached: input.slipAttached,
+      status: 'pending',
+      failureReason: '',
+      consented: true,
+      provider: 'manual',
+      updatedAt: Date.now(),
+    };
+
+    const saved = await this.store.upsertUser({
+      ...user,
+      identity,
+      updatedAt: Date.now(),
+    });
+
+    this.log.log(
+      `[kyc/nin] user=${saved.id} queued for manual review nin=*******${input.nin.slice(-4)} slip=${input.slipAttached}`,
+    );
+
+    if (saved.role === 'driver') {
+      await this.mergeApplicationIdentity(
+        saved.id,
+        {
+          maskedNin: identity.maskedNin,
+          slipUrl: identity.slipUrl,
+          slipAttached: identity.slipAttached,
+          status: 'pending',
+          failureReason: '',
+          consented: true,
+          provider: 'manual',
+          updatedAt: identity.updatedAt,
+        },
+        true,
+      );
+    }
+
+    return {
+      status: 'pending' as const,
+      masked: identity.maskedNin,
+      selfieRequired: false,
+      provider: 'manual',
+    };
+  }
+
   /** Dev / explicit opt-out: NIN alone is enough. Production requires selfie. */
   private allowNinWithoutSelfie() {
     if (this.config.get<string>('DOJAH_REQUIRE_SELFIE') === 'true') return false;
@@ -226,6 +301,7 @@ export class KycService {
   private async mergeApplicationIdentity(
     userId: string,
     identity: Record<string, unknown>,
+    replace = false,
   ) {
     const current =
       (await this.store.getDriverApplication(userId)) ||
@@ -245,7 +321,7 @@ export class KycService {
 
     await this.store.upsertDriverApplication({
       ...current,
-      identity: { ...current.identity, ...identity },
+      identity: replace ? { ...identity } : { ...current.identity, ...identity },
       updatedAt: Date.now(),
     });
   }
