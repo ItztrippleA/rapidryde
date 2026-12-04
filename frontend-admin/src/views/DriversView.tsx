@@ -57,6 +57,7 @@ type AppRow = {
     matchConfidence: number | null;
     failureReason: string | null;
     provider: string | null;
+    slipUrl: string | null;
     slipAttached: boolean;
     consented: boolean;
     verifiedAt: number | null;
@@ -510,6 +511,16 @@ export function DriversView() {
               />
               <DetailLine label="Provider" value={selected.identity.provider} />
               <DetailLine label="Slip attached" value={selected.identity.slipAttached ? "Yes" : "No"} />
+              <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, py: 0.6, borderBottom: "1px solid", borderColor: "divider" }}>
+                <Typography sx={{ fontSize: 13, color: "text.secondary" }}>NIN photo</Typography>
+                {selected.identity.slipUrl ? (
+                  <a href={selected.identity.slipUrl} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 600, color: "#1976d2" }}>
+                    Open
+                  </a>
+                ) : (
+                  <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
+                )}
+              </Box>
               <DetailLine label="Consented" value={selected.identity.consented ? "Yes" : "No"} />
               <DetailLine label="Failure" value={selected.identity.failureReason} />
               <DetailLine label="Verified at" value={when(selected.identity.verifiedAt)} />

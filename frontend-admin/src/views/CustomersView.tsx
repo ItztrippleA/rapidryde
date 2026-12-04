@@ -36,6 +36,7 @@ type CustomerRow = {
   ninStatus: string;
   identityStatus?: string;
   maskedNin?: string | null;
+  slipUrl?: string | null;
   status: string;
   rating: number;
   trips: number;
@@ -429,6 +430,16 @@ export function CustomersView() {
                 <DetailLine label="Wallet" value={naira(selected.wallet || 0)} />
                 <DetailLine label="Ride spend" value={naira(selected.rideSpend || 0)} />
                 <DetailLine label="Masked NIN" value={selected.maskedNin} />
+                <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, py: 0.6, borderBottom: "1px solid", borderColor: "divider" }}>
+                  <Typography sx={{ fontSize: 13, color: "text.secondary" }}>NIN photo</Typography>
+                  {selected.slipUrl ? (
+                    <a href={selected.slipUrl} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 600, color: "#1976d2" }}>
+                      Open
+                    </a>
+                  ) : (
+                    <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
+                  )}
+                </Box>
 
                 <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.4, color: "text.secondary", mt: 1.5 }}>
                   RIDE HISTORY
