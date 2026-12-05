@@ -382,13 +382,18 @@ export class RideGateway
         stage: 'assigned',
         id: rideId,
       });
+      // Accepting driver must leave the request spinner and open the trip screen.
+      this.bus.toDriver(user.sub, 'ride:assigned', {
+        id: rideId,
+        fare: assigned.fare,
+      });
 
       const live = await this.drivers.liveForAdmin(undefined, true);
       for (const row of live) {
         if (row.driverId === user.sub) continue;
         this.bus.toDriver(row.driverId, 'ride:taken', { id: rideId });
       }
-      return { ok: true, status: assigned.status };
+      return { ok: true, status: assigned.status, fare: assigned.fare };
     } catch (error) {
       return {
         ok: false,
