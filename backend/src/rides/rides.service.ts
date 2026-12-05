@@ -232,18 +232,25 @@ export class RidesService {
       promoCode: promoCode || undefined,
       customerId: input.customerId,
     });
-    const promoDiscount = Math.max(0, Math.round(Number(quote.discount) || 0));
+    /** Long trips: no customer estimate — drivers set the fare as a bid. */
+    const openBid = Number(km) > RidesService.DRIVER_BID_KM;
+    const promoDiscount = openBid
+      ? 0
+      : Math.max(0, Math.round(Number(quote.discount) || 0));
     const grossBeforeOverride =
       Number(quote.grossFare) > 0
         ? Math.round(quote.grossFare)
         : Math.round(quote.fare + promoDiscount);
     // fareOverride replaces the customer-facing quote (rare desk path).
-    const customerBase =
-      input.fareOverride && input.fareOverride > 0
+    // Open-bid trips ignore client fareOverride so an estimate never leaks in.
+    const customerBase = openBid
+      ? 0
+      : input.fareOverride && input.fareOverride > 0
         ? input.fareOverride
         : quote.fare;
-    const grossFare =
-      input.fareOverride && input.fareOverride > 0
+    const grossFare = openBid
+      ? 0
+      : input.fareOverride && input.fareOverride > 0
         ? input.fareOverride
         : grossBeforeOverride;
     const pendingCancel = await this.store.consumePendingCancelFee(
@@ -253,26 +260,28 @@ export class RidesService {
     const fare = customerBase + cancelFee;
     const commissionPercent = factors.commissionPercent;
     // Driver is paid on gross (pre-promo); company funds the discount.
-    const earnings = Math.round(
-      (grossFare + cancelFee) * (1 - commissionPercent / 100),
-    );
+    const earnings = openBid
+      ? 0
+      : Math.round((grossFare + cancelFee) * (1 - commissionPercent / 100));
     const classId = input.classId || 'ryde';
     const classLabel =
       factors.classes.find((item) => item.id === classId)?.label || classId;
     const now = Date.now();
     const user = await this.store.findUserById(input.customerId);
-    const charges = [
-      makeCharge({
-        kind: 'base',
-        amount: customerBase,
-        idempotencyKey: `base_${now.toString(36)}`,
-        note: promoDiscount
-          ? `Initial quote after ${promoCode} (−₦${promoDiscount})`
-          : 'Initial quote',
-        at: now,
-      }),
-    ];
-    if (promoDiscount > 0) {
+    const charges = openBid
+      ? []
+      : [
+          makeCharge({
+            kind: 'base',
+            amount: customerBase,
+            idempotencyKey: `base_${now.toString(36)}`,
+            note: promoDiscount
+              ? `Initial quote after ${promoCode} (−₦${promoDiscount})`
+              : 'Initial quote',
+            at: now,
+          }),
+        ];
+    if (!openBid && promoDiscount > 0) {
       charges.push(
         makeCharge({
           kind: 'promo',
@@ -340,13 +349,13 @@ export class RidesService {
         computedAt: routed.computedAt,
       },
       charges,
-      quoted: quote.fare,
+      quoted: openBid ? 0 : quote.fare,
       fare,
       grossFare: grossFare + cancelFee,
       promoDiscount,
       earnings,
       commissionPercent,
-      promoCode: promoCode || '',
+      promoCode: openBid ? '' : promoCode || '',
       along: Boolean(input.along) || classId === 'along',
       poolId: input.poolId || '',
       seatIndex: input.seatIndex ?? -1,
@@ -358,21 +367,36 @@ export class RidesService {
           status: 'searching',
           at: now,
           by: 'customer',
-          note: 'Ride requested',
+          note: openBid
+            ? `Ride requested · open bid (>${RidesService.DRIVER_BID_KM} km)`
+            : 'Ride requested',
         },
       ],
-      fareHistory: [
-        {
-          fare,
-          quoted: quote.fare,
-          at: now,
-          by: 'customer',
-          note:
-            cancelFee > 0
-              ? `Initial quote + ₦${cancelFee} prior cancel fee`
-              : 'Initial quote',
-        },
-      ],
+      fareHistory: openBid
+        ? [
+            {
+              fare,
+              quoted: 0,
+              at: now,
+              by: 'customer',
+              note:
+                cancelFee > 0
+                  ? 'Open bid · prior cancel fee only'
+                  : 'Open bid · awaiting driver price',
+            },
+          ]
+        : [
+            {
+              fare,
+              quoted: quote.fare,
+              at: now,
+              by: 'customer',
+              note:
+                cancelFee > 0
+                  ? `Initial quote + ₦${cancelFee} prior cancel fee`
+                  : 'Initial quote',
+            },
+          ],
       note: input.note || '',
       pickupPin: makePickupPin(),
       scheduledAt: input.scheduledAt ?? null,
@@ -569,9 +593,14 @@ export class RidesService {
         earnings: ride.earnings,
         quotedFare: ride.quoted,
         payment: pay,
-        note: ride.note || '',
+        note: this.requiresDriverBid(ride)
+          ? 'Long trip · set your price, then Accept to send a bid'
+          : ride.note || '',
         expiresAt,
-        fareTalk: opts?.driverPriced ? 'waiting' : 'agreed',
+        fareTalk: opts?.driverPriced || this.requiresDriverBid(ride)
+          ? 'waiting'
+          : 'agreed',
+        needsDriverBid: this.requiresDriverBid(ride),
         classId: ride.classId || 'ryde',
         classLabel: ride.classLabel || 'Ryde',
         along: Boolean(ride.along) || ride.classId === 'along',
@@ -714,9 +743,12 @@ export class RidesService {
         earnings: ride.earnings,
         quotedFare: ride.quoted,
         payment: paymentLabel(ride.payment),
-        note: ride.note || '',
+        note: this.requiresDriverBid(ride)
+          ? 'Long trip · set your price, then Accept to send a bid'
+          : ride.note || '',
         expiresAt,
-        fareTalk: 'agreed' as const,
+        fareTalk: this.requiresDriverBid(ride) ? ('waiting' as const) : ('agreed' as const),
+        needsDriverBid: this.requiresDriverBid(ride),
         classId: ride.classId || 'ryde',
         classLabel: ride.classLabel || 'Ryde',
         along: rideAlong,
@@ -823,9 +855,14 @@ export class RidesService {
           earnings: ride.earnings,
           quotedFare: ride.quoted,
           payment: paymentLabel(ride.payment),
-          note: ride.note || '',
+          note: this.requiresDriverBid(ride)
+            ? 'Long trip · set your price, then Accept to send a bid'
+            : ride.note || '',
           expiresAt,
-          fareTalk: 'agreed' as const,
+          fareTalk: this.requiresDriverBid(ride)
+            ? ('waiting' as const)
+            : ('agreed' as const),
+          needsDriverBid: this.requiresDriverBid(ride),
           classId: ride.classId || 'ryde',
           classLabel: ride.classLabel || 'Ryde',
           along: rideAlong,

@@ -316,13 +316,26 @@ export class RideGateway
       const presence = await this.drivers.me(user.sub);
       const fare = Number(body?.fare);
       const ride = await this.rides.get(rideId);
+      const openBid = this.rides.requiresDriverBid(ride);
+      // Long trips (>25 km) always bid. Short trips assign unless the client asks to bid.
+      const asBid = openBid || body?.asBid === true;
       const bidFare =
-        Number.isFinite(fare) && fare > 0 ? fare : ride.fare;
-      // inDrive-style: Accept while searching = submit a bid (unless desk forces assign).
-      const asBid = body?.asBid !== false;
+        Number.isFinite(fare) && fare > 0
+          ? fare
+          : openBid
+            ? 0
+            : ride.fare;
       if (asBid && ride.status === 'searching') {
+        if (!(bidFare > 0)) {
+          return {
+            ok: false,
+            error: openBid
+              ? 'Set a fare before sending your bid'
+              : 'Invalid fare',
+          };
+        }
         await this.rides.publishDriverBid(rideId, user.sub, bidFare, {
-          quoted: ride.quoted,
+          quoted: openBid ? 0 : ride.quoted,
         });
         await client.join(`ride:${rideId}`);
         this.bus.toDriver(user.sub, 'ride:bid:pending', {
