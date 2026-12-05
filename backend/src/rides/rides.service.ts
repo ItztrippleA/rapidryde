@@ -431,6 +431,58 @@ export class RidesService {
   }
 
   /**
+   * Drivers already on a trip only see another offer when:
+   * - Along is on and the new drop is the same / around / along the way to their
+   *   current trip destination, or
+   * - they are within 1 km of their current trip dropoff (about to finish).
+   */
+  private async onTripOfferAllowed(
+    driver: {
+      status?: string;
+      alongEnabled?: boolean;
+      latitude?: number | null;
+      longitude?: number | null;
+      activeRideId?: string | null;
+    },
+    candidateDrop: { latitude: number; longitude: number },
+  ): Promise<boolean> {
+    const status = String(driver.status || '');
+    if (status === 'available') return true;
+    if (status !== 'on_trip' && status !== 'busy') return false;
+    if (
+      driver.latitude == null ||
+      driver.longitude == null ||
+      !Number.isFinite(driver.latitude) ||
+      !Number.isFinite(driver.longitude)
+    ) {
+      return false;
+    }
+    const activeId = String(driver.activeRideId || '').trim();
+    if (!activeId) return false;
+    let active: Awaited<ReturnType<RidesService['get']>>;
+    try {
+      active = await this.get(activeId);
+    } catch {
+      return false;
+    }
+    if (!active?.dropoff) return false;
+    const here = {
+      latitude: driver.latitude,
+      longitude: driver.longitude,
+    };
+    const currentDrop = {
+      latitude: active.dropoff.latitude,
+      longitude: active.dropoff.longitude,
+    };
+    if (kmBetween(here, currentDrop) <= 1) return true;
+    if (!driver.alongEnabled) return false;
+    return alongDestination(here, candidateDrop, currentDrop, {
+      nearKm: 3,
+      corridorKm: 3,
+    });
+  }
+
+  /**
    * Match available online drivers near pickup and emit `ride:offer` / `ride:driver`.
    */
   async dispatchOffers(
@@ -461,7 +513,9 @@ export class RidesService {
 
     const available = live.filter(
       (driver) =>
-        driver.status === 'available' &&
+        (driver.status === 'available' ||
+          driver.status === 'on_trip' ||
+          driver.status === 'busy') &&
         driver.latitude != null &&
         driver.longitude != null &&
         Number.isFinite(driver.latitude) &&
@@ -491,6 +545,7 @@ export class RidesService {
       // Along shared rides only go to drivers who opted into Along.
       // Along-on drivers still receive normal private Rydes.
       if (isAlong && !driver.alongEnabled) continue;
+      if (!(await this.onTripOfferAllowed(driver, drop))) continue;
       const km = kmBetween(
         { latitude: driver.latitude!, longitude: driver.longitude! },
         pickup,
@@ -694,6 +749,7 @@ export class RidesService {
         latitude: ride.dropoff.latitude,
         longitude: ride.dropoff.longitude,
       };
+      if (!(await this.onTripOfferAllowed(presence, drop))) continue;
       const onWay = destReady
         ? alongDestination(
             here,
@@ -804,66 +860,91 @@ export class RidesService {
       Number.isFinite(presence.destinationLng);
     const driverApp = await this.store.getDriverApplication(driverId);
     const driverClassId = vehicleBits(driverApp?.vehicle).classId;
-    return rides
-      .map((ride) => {
-        if (declinedIds.has(ride.id)) return null;
-        const rideAlong = Boolean(ride.along) || ride.classId === 'along';
-        // Along-on still receives normal private Rydes.
-        if (rideAlong && !alongOn) return null;
-        if (!driverServesClass(driverClassId, ride.classId)) return null;
-        const km = kmBetween(here, {
-          latitude: ride.pickup.latitude,
-          longitude: ride.pickup.longitude,
-        });
-        if (km > radiusKm + 0.05) return null;
-        const drop = {
-          latitude: ride.dropoff.latitude,
-          longitude: ride.dropoff.longitude,
-        };
-        const onWay = destReady
-          ? alongDestination(
-              here,
-              drop,
-              {
-                latitude: presence.destinationLat!,
-                longitude: presence.destinationLng!,
-              },
-              { nearKm: Number(presence.destinationRadiusKm ?? 8) },
-            )
-          : true;
-        if (destReady && !onWay) return null;
-        const pickupMin = Math.max(1, Math.round((km / 25) * 60));
-        return {
-          id: ride.id,
-          passenger: ride.customer.name || 'Rider',
-          rating: 4.9,
-          pickup: ride.pickup.label,
-          dropoff: ride.dropoff.label,
-          pickupLat: ride.pickup.latitude,
-          pickupLng: ride.pickup.longitude,
-          dropLat: ride.dropoff.latitude,
-          dropLng: ride.dropoff.longitude,
-          pickupKm: Math.round(km * 10) / 10,
-          pickupMin,
-          tripKm: ride.plannedKm,
-          tripMin: ride.plannedMinutes,
-          fare: ride.fare,
-          earnings: ride.earnings,
-          quotedFare: ride.quoted,
-          payment: paymentLabel(ride.payment),
-          note: ride.note || '',
-          expiresAt,
-          fareTalk: this.requiresDriverBid(ride)
-            ? ('waiting' as const)
-            : ('agreed' as const),
-          needsDriverBid: this.requiresDriverBid(ride),
-          classId: ride.classId || 'ryde',
-          classLabel: ride.classLabel || 'Ryde',
-          along: rideAlong,
-          onWay,
-        };
-      })
-      .filter((row): row is NonNullable<typeof row> => Boolean(row))
+    const rows: Array<{
+      id: string;
+      passenger: string;
+      rating: number;
+      pickup: string;
+      dropoff: string;
+      pickupLat: number;
+      pickupLng: number;
+      dropLat: number;
+      dropLng: number;
+      pickupKm: number;
+      pickupMin: number;
+      tripKm: number;
+      tripMin: number;
+      fare: number;
+      earnings: number;
+      quotedFare: number;
+      payment: string;
+      note: string;
+      expiresAt: number;
+      fareTalk: 'waiting' | 'agreed';
+      needsDriverBid: boolean;
+      classId: string;
+      classLabel: string;
+      along: boolean;
+      onWay: boolean;
+    }> = [];
+    for (const ride of rides) {
+      if (declinedIds.has(ride.id)) continue;
+      const rideAlong = Boolean(ride.along) || ride.classId === 'along';
+      // Along-on still receives normal private Rydes.
+      if (rideAlong && !alongOn) continue;
+      if (!driverServesClass(driverClassId, ride.classId)) continue;
+      const km = kmBetween(here, {
+        latitude: ride.pickup.latitude,
+        longitude: ride.pickup.longitude,
+      });
+      if (km > radiusKm + 0.05) continue;
+      const drop = {
+        latitude: ride.dropoff.latitude,
+        longitude: ride.dropoff.longitude,
+      };
+      if (!(await this.onTripOfferAllowed(presence, drop))) continue;
+      const onWay = destReady
+        ? alongDestination(
+            here,
+            drop,
+            {
+              latitude: presence.destinationLat!,
+              longitude: presence.destinationLng!,
+            },
+            { nearKm: Number(presence.destinationRadiusKm ?? 8) },
+          )
+        : true;
+      if (destReady && !onWay) continue;
+      const pickupMin = Math.max(1, Math.round((km / 25) * 60));
+      rows.push({
+        id: ride.id,
+        passenger: ride.customer.name || 'Rider',
+        rating: 4.9,
+        pickup: ride.pickup.label,
+        dropoff: ride.dropoff.label,
+        pickupLat: ride.pickup.latitude,
+        pickupLng: ride.pickup.longitude,
+        dropLat: ride.dropoff.latitude,
+        dropLng: ride.dropoff.longitude,
+        pickupKm: Math.round(km * 10) / 10,
+        pickupMin,
+        tripKm: ride.plannedKm,
+        tripMin: ride.plannedMinutes,
+        fare: ride.fare,
+        earnings: ride.earnings,
+        quotedFare: ride.quoted,
+        payment: paymentLabel(ride.payment),
+        note: ride.note || '',
+        expiresAt,
+        fareTalk: this.requiresDriverBid(ride) ? 'waiting' : 'agreed',
+        needsDriverBid: this.requiresDriverBid(ride),
+        classId: ride.classId || 'ryde',
+        classLabel: ride.classLabel || 'Ryde',
+        along: rideAlong,
+        onWay,
+      });
+    }
+    return rows
       .sort((a, b) => {
         if (a.onWay !== b.onWay) return a.onWay ? -1 : 1;
         return a.pickupKm - b.pickupKm;
