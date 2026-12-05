@@ -475,7 +475,7 @@ export function RideDetailDialog({
                     value={
                       <>
                         {ride.customer?.name || "—"}
-                        <Typography component="span" display="block" sx={{ fontSize: 13, fontWeight: 600, color: "text.secondary" }}>
+                        <Typography component="span" sx={{ display: "block", fontSize: 13, fontWeight: 600, color: "text.secondary" }}>
                           {ride.customer?.phone || ride.customerId || "—"}
                         </Typography>
                       </>
@@ -486,7 +486,7 @@ export function RideDetailDialog({
                     value={
                       <>
                         {ride.driver?.name || "Unassigned"}
-                        <Typography component="span" display="block" sx={{ fontSize: 13, fontWeight: 600, color: "text.secondary" }}>
+                        <Typography component="span" sx={{ display: "block", fontSize: 13, fontWeight: 600, color: "text.secondary" }}>
                           {ride.driver?.phone || ride.driverId || "—"}
                         </Typography>
                       </>
