@@ -593,9 +593,7 @@ export class RidesService {
         earnings: ride.earnings,
         quotedFare: ride.quoted,
         payment: pay,
-        note: this.requiresDriverBid(ride)
-          ? 'Long trip · set your price, then Accept to send a bid'
-          : ride.note || '',
+        note: ride.note || '',
         expiresAt,
         fareTalk: opts?.driverPriced || this.requiresDriverBid(ride)
           ? 'waiting'
@@ -743,9 +741,7 @@ export class RidesService {
         earnings: ride.earnings,
         quotedFare: ride.quoted,
         payment: paymentLabel(ride.payment),
-        note: this.requiresDriverBid(ride)
-          ? 'Long trip · set your price, then Accept to send a bid'
-          : ride.note || '',
+        note: ride.note || '',
         expiresAt,
         fareTalk: this.requiresDriverBid(ride) ? ('waiting' as const) : ('agreed' as const),
         needsDriverBid: this.requiresDriverBid(ride),
@@ -855,9 +851,7 @@ export class RidesService {
           earnings: ride.earnings,
           quotedFare: ride.quoted,
           payment: paymentLabel(ride.payment),
-          note: this.requiresDriverBid(ride)
-            ? 'Long trip · set your price, then Accept to send a bid'
-            : ride.note || '',
+          note: ride.note || '',
           expiresAt,
           fareTalk: this.requiresDriverBid(ride)
             ? ('waiting' as const)
