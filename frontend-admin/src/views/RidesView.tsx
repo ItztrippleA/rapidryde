@@ -165,7 +165,7 @@ export function cancelForensics(ride: SessionRow) {
 
 function statusTone(status: string): "ok" | "warn" | "hot" | "off" {
   if (status === "cancelled") return "hot";
-  if (status === "completed") return "off";
+  if (status === "completed") return "ok";
   if (status === "searching") return "warn";
   return "ok";
 }

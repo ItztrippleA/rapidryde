@@ -249,6 +249,7 @@ function statusTone(status: PeekDriver["status"]) {
 }
 
 function rideTone(status: string) {
+  if (status === "completed") return "ok" as const;
   if (status === "on_trip" || status === "arrived" || status === "to_pickup") return "ok" as const;
   if (status === "assigned" || status === "searching") return "warn" as const;
   if (status === "cancelled" || status === "timeout" || status === "no_drivers") return "hot" as const;

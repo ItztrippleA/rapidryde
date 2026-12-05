@@ -479,7 +479,7 @@ export function CustomersView() {
                           <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
                             {labelOf(ride.pickup)} → {labelOf(ride.dropoff)}
                           </Typography>
-                          <Pill tone={ride.status === "cancelled" ? "hot" : ride.status === "completed" ? "off" : "ok"}>
+                          <Pill tone={ride.status === "cancelled" ? "hot" : ride.status === "completed" ? "ok" : ride.status === "searching" ? "warn" : "ok"}>
                             {titleCase(ride.status)}
                           </Pill>
                         </Box>
