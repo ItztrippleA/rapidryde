@@ -170,6 +170,104 @@ function statusTone(status: string): "ok" | "warn" | "hot" | "off" {
   return "ok";
 }
 
+function DetailSection({
+  title,
+  accent = "default",
+  children,
+  action,
+}: {
+  title: string;
+  accent?: "default" | "money" | "route" | "people" | "warn" | "hot";
+  children: React.ReactNode;
+  action?: React.ReactNode;
+}) {
+  const accents = {
+    default: { bar: "primary.main", bg: "action.hover" },
+    money: { bar: "#067647", bg: "rgba(6,118,71,0.06)" },
+    route: { bar: "#FF6A00", bg: "rgba(255,106,0,0.06)" },
+    people: { bar: "#175CD3", bg: "rgba(23,92,211,0.06)" },
+    warn: { bar: "#B54708", bg: "rgba(181,71,8,0.06)" },
+    hot: { bar: "#B42318", bg: "rgba(180,35,24,0.06)" },
+  } as const;
+  const look = accents[accent];
+  return (
+    <Box
+      sx={{
+        borderRadius: "14px",
+        border: "1px solid",
+        borderColor: "divider",
+        overflow: "hidden",
+        bgcolor: "background.paper",
+      }}
+    >
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 1,
+          px: 1.5,
+          py: 1,
+          bgcolor: look.bg,
+          borderLeft: "4px solid",
+          borderLeftColor: look.bar,
+        }}
+      >
+        <Typography sx={{ fontWeight: 800, fontSize: 12, letterSpacing: 0.6, textTransform: "uppercase", color: look.bar }}>
+          {title}
+        </Typography>
+        {action}
+      </Box>
+      <Box sx={{ px: 1.5, py: 1.25, display: "grid", gap: 1 }}>{children}</Box>
+    </Box>
+  );
+}
+
+function Fact({
+  label,
+  value,
+  emphasize,
+  color,
+}: {
+  label: string;
+  value: React.ReactNode;
+  emphasize?: boolean;
+  color?: string;
+}) {
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary", letterSpacing: 0.4, textTransform: "uppercase", mb: 0.25 }}>
+        {label}
+      </Typography>
+      <Typography
+        sx={{
+          fontSize: emphasize ? 20 : 14,
+          fontWeight: emphasize ? 800 : 600,
+          color: color || "text.primary",
+          lineHeight: 1.25,
+          wordBreak: "break-word",
+        }}
+      >
+        {value}
+      </Typography>
+    </Box>
+  );
+}
+
+function FactGrid({ children }: { children: React.ReactNode }) {
+  return (
+    <Box
+      sx={{
+        display: "grid",
+        gap: 1.25,
+        gridTemplateColumns: { xs: "1fr 1fr", sm: "1fr 1fr" },
+      }}
+    >
+      {children}
+    </Box>
+  );
+}
+
 export function RideDetailDialog({
   ride,
   onClose,
@@ -247,128 +345,239 @@ export function RideDetailDialog({
       >
         {ride ? (
           <>
-            <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2, pr: 2 }}>
-              <Box>
-                <Typography variant="h2" component="span">
+            <DialogTitle sx={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 2, pr: 2, pb: 1.5 }}>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography variant="h2" component="span" sx={{ fontWeight: 800 }}>
                   Ride details
                 </Typography>
-                <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.4, fontFamily: "ui-monospace, monospace" }}>
+                <Typography color="text.secondary" sx={{ fontSize: 12, mt: 0.5, fontFamily: "ui-monospace, monospace", wordBreak: "break-all" }}>
                   {ride.id}
                 </Typography>
               </Box>
               <Pill tone={statusTone(ride.status)}>{titleCase(ride.status)}</Pill>
             </DialogTitle>
-            <DialogContent dividers sx={{ display: "grid", gap: 1.5 }}>
+            <DialogContent dividers sx={{ display: "grid", gap: 1.5, bgcolor: (theme) => (theme.palette.mode === "dark" ? "rgba(0,0,0,0.2)" : "#F7F6F2") }}>
               {actionError ? (
                 <Alert severity="error" onClose={() => setActionError("")}>
                   {actionError}
                 </Alert>
               ) : null}
-              <Typography color="text.secondary" sx={{ fontSize: 14 }}>
-                {whenOf(ride)} · {ride.city || "abuja"} · {ride.classLabel || ride.classId || "—"}
-              </Typography>
-              <Typography sx={{ fontSize: 14 }}>
-                Payment {ride.payment || "cash"} · Quoted {naira(ride.quoted || ride.fare)} · Customer paid{" "}
-                {naira(ride.fare)}
-                {ride.grossFare != null && ride.grossFare !== ride.fare
-                  ? ` · Gross ${naira(ride.grossFare)}`
-                  : ""}
-                {ride.earnings != null ? ` · Driver earnings ${naira(ride.earnings)}` : ""}
-              </Typography>
-              {ride.promoCode ? (
-                <Typography sx={{ fontSize: 14 }}>
-                  Promo <strong>{ride.promoCode}</strong>
-                  {ride.promoDiscount
-                    ? ` · company subsidy ${naira(ride.promoDiscount)} (driver paid on gross)`
-                    : ""}
-                </Typography>
-              ) : null}
-              <Typography sx={{ fontSize: 14 }}>
-                Planned {ride.plannedKm ?? 0} km
-                {ride.plannedMinutes != null ? ` · ${ride.plannedMinutes} min` : ""}
-                {ride.actualKm != null ? ` · Actual ${ride.actualKm} km` : ""}
-                {ride.actualMinutes != null ? ` · ${ride.actualMinutes} min on trip` : ""}
-              </Typography>
-              <Box>
-                <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>People</Typography>
-                <Typography sx={{ fontSize: 14 }}>
-                  Customer: {ride.customer?.name || "—"} ({ride.customer?.phone || ride.customerId || "—"})
-                </Typography>
-                <Typography sx={{ fontSize: 14 }}>
-                  Driver: {ride.driver?.name || "Unassigned"}
-                  {ride.driver?.phone ? ` (${ride.driver.phone})` : ride.driverId ? ` (${ride.driverId})` : ""}
-                </Typography>
+
+              <Box
+                sx={{
+                  borderRadius: "14px",
+                  p: 1.75,
+                  background: "linear-gradient(135deg, rgba(255,106,0,0.12) 0%, rgba(6,118,71,0.1) 100%)",
+                  border: "1px solid",
+                  borderColor: "divider",
+                  display: "grid",
+                  gap: 1.25,
+                }}
+              >
+                <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>
+                  <Pill tone="off">{whenOf(ride)}</Pill>
+                  <Pill tone="off">{titleCase(ride.city || "abuja")}</Pill>
+                  <Pill tone="warn">{ride.classLabel || ride.classId || "Class"}</Pill>
+                  {alongRide ? <Pill tone="warn">Along</Pill> : null}
+                </Box>
+                <Box sx={{ display: "flex", flexWrap: "wrap", gap: 2.5, alignItems: "flex-end" }}>
+                  <Box>
+                    <Typography sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary", textTransform: "uppercase", letterSpacing: 0.5 }}>
+                      Customer paid
+                    </Typography>
+                    <Typography sx={{ fontSize: 28, fontWeight: 800, color: "#067647", lineHeight: 1.1 }}>
+                      {naira(ride.fare)}
+                    </Typography>
+                  </Box>
+                  {ride.earnings != null ? (
+                    <Box>
+                      <Typography sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary", textTransform: "uppercase", letterSpacing: 0.5 }}>
+                        Driver earns
+                      </Typography>
+                      <Typography sx={{ fontSize: 20, fontWeight: 800, color: "#B54708" }}>
+                        {naira(ride.earnings)}
+                      </Typography>
+                    </Box>
+                  ) : null}
+                  <Box sx={{ ml: "auto" }}>
+                    <Typography sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary", textTransform: "uppercase", letterSpacing: 0.5 }}>
+                      Payment
+                    </Typography>
+                    <Typography sx={{ fontSize: 16, fontWeight: 800 }}>{titleCase(ride.payment || "cash")}</Typography>
+                  </Box>
+                </Box>
               </Box>
+
+              <DetailSection title="Money" accent="money">
+                <FactGrid>
+                  <Fact label="Quoted" value={naira(ride.quoted || ride.fare)} />
+                  <Fact label="Customer paid" value={naira(ride.fare)} emphasize color="#067647" />
+                  {ride.grossFare != null && ride.grossFare !== ride.fare ? (
+                    <Fact label="Gross" value={naira(ride.grossFare)} />
+                  ) : null}
+                  {ride.earnings != null ? (
+                    <Fact label="Driver earnings" value={naira(ride.earnings)} color="#B54708" />
+                  ) : null}
+                  {ride.promoCode ? (
+                    <Fact
+                      label="Promo"
+                      value={`${ride.promoCode}${ride.promoDiscount ? ` · −${naira(ride.promoDiscount)}` : ""}`}
+                      color="#175CD3"
+                    />
+                  ) : null}
+                </FactGrid>
+              </DetailSection>
+
+              <DetailSection title="Route" accent="route">
+                <Box sx={{ display: "grid", gap: 1.1 }}>
+                  <Box sx={{ display: "grid", gridTemplateColumns: "18px 1fr", gap: 1, alignItems: "start" }}>
+                    <Box sx={{ width: 10, height: 10, borderRadius: "50%", bgcolor: "#175CD3", mt: 0.6 }} />
+                    <Box>
+                      <Typography sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary", textTransform: "uppercase" }}>Pickup</Typography>
+                      <Typography sx={{ fontSize: 15, fontWeight: 800 }}>{labelOf(ride.pickup)}</Typography>
+                      {typeof ride.pickup !== "string" && ride.pickup?.latitude ? (
+                        <Typography color="text.secondary" sx={{ fontSize: 12, fontFamily: "ui-monospace, monospace" }}>
+                          {ride.pickup.latitude.toFixed(4)}, {ride.pickup.longitude.toFixed(4)}
+                        </Typography>
+                      ) : null}
+                    </Box>
+                  </Box>
+                  <Box sx={{ display: "grid", gridTemplateColumns: "18px 1fr", gap: 1, alignItems: "start" }}>
+                    <Box sx={{ width: 10, height: 10, borderRadius: "3px", bgcolor: "#FF6A00", mt: 0.6 }} />
+                    <Box>
+                      <Typography sx={{ fontSize: 11, fontWeight: 700, color: "text.secondary", textTransform: "uppercase" }}>Dropoff</Typography>
+                      <Typography sx={{ fontSize: 15, fontWeight: 800 }}>{labelOf(ride.dropoff)}</Typography>
+                      {typeof ride.dropoff !== "string" && ride.dropoff?.latitude ? (
+                        <Typography color="text.secondary" sx={{ fontSize: 12, fontFamily: "ui-monospace, monospace" }}>
+                          {ride.dropoff.latitude.toFixed(4)}, {ride.dropoff.longitude.toFixed(4)}
+                        </Typography>
+                      ) : null}
+                    </Box>
+                  </Box>
+                </Box>
+                <FactGrid>
+                  <Fact label="Planned" value={`${ride.plannedKm ?? 0} km${ride.plannedMinutes != null ? ` · ${ride.plannedMinutes} min` : ""}`} />
+                  <Fact
+                    label="Actual"
+                    value={
+                      ride.actualKm != null || ride.actualMinutes != null
+                        ? `${ride.actualKm != null ? `${ride.actualKm} km` : "—"}${ride.actualMinutes != null ? ` · ${ride.actualMinutes} min` : ""}`
+                        : "Not recorded"
+                    }
+                  />
+                </FactGrid>
+              </DetailSection>
+
+              <DetailSection title="People" accent="people">
+                <FactGrid>
+                  <Fact
+                    label="Customer"
+                    value={
+                      <>
+                        {ride.customer?.name || "—"}
+                        <Typography component="span" display="block" sx={{ fontSize: 13, fontWeight: 600, color: "text.secondary" }}>
+                          {ride.customer?.phone || ride.customerId || "—"}
+                        </Typography>
+                      </>
+                    }
+                  />
+                  <Fact
+                    label="Driver"
+                    value={
+                      <>
+                        {ride.driver?.name || "Unassigned"}
+                        <Typography component="span" display="block" sx={{ fontSize: 13, fontWeight: 600, color: "text.secondary" }}>
+                          {ride.driver?.phone || ride.driverId || "—"}
+                        </Typography>
+                      </>
+                    }
+                  />
+                </FactGrid>
+                {(ride.driverLocation || ride.customerLocation) ? (
+                  <Box sx={{ display: "grid", gap: 0.5, pt: 0.5, borderTop: "1px solid", borderColor: "divider" }}>
+                    {ride.driverLocation ? (
+                      <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+                        Driver last seen{" "}
+                        <Box component="span" sx={{ fontWeight: 700, color: "text.primary" }}>
+                          {ride.driverLocation.latitude.toFixed(4)}, {ride.driverLocation.longitude.toFixed(4)}
+                        </Box>
+                        {ride.driverLocation.at ? ` · ${new Date(ride.driverLocation.at).toLocaleTimeString()}` : ""}
+                      </Typography>
+                    ) : null}
+                    {ride.customerLocation ? (
+                      <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+                        Customer last seen{" "}
+                        <Box component="span" sx={{ fontWeight: 700, color: "text.primary" }}>
+                          {ride.customerLocation.latitude.toFixed(4)}, {ride.customerLocation.longitude.toFixed(4)}
+                        </Box>
+                      </Typography>
+                    ) : null}
+                  </Box>
+                ) : null}
+              </DetailSection>
+
               {(() => {
                 const cancel = cancelForensics(ride);
                 if (!cancel) return null;
                 return (
-                  <Box
-                    sx={{
-                      p: 1.4,
-                      borderRadius: "10px",
-                      border: "1px solid",
-                      borderColor: "error.light",
-                      bgcolor: "error.50",
-                      display: "grid",
-                      gap: 0.5,
-                    }}
-                  >
-                    <Typography sx={{ fontWeight: 800, fontSize: 13, color: "error.dark" }}>
-                      Cancellation
-                    </Typography>
-                    <Typography sx={{ fontSize: 14 }}>
-                      By {titleCase(cancel.by)} · after {titleCase(cancel.afterStatus)}
-                      {cancel.at ? ` · ${stamp(cancel.at)}` : ""}
-                    </Typography>
+                  <DetailSection title="Cancellation" accent="hot">
+                    <FactGrid>
+                      <Fact label="By" value={titleCase(cancel.by)} color="#B42318" />
+                      <Fact label="After" value={titleCase(cancel.afterStatus)} />
+                      <Fact label="When" value={cancel.at ? stamp(cancel.at) : "—"} />
+                      <Fact
+                        label="Distance covered"
+                        value={
+                          cancel.actualKm != null
+                            ? `${cancel.actualKm} km${cancel.actualMinutes != null ? ` · ${cancel.actualMinutes} min` : ""}`
+                            : "Not recorded"
+                        }
+                      />
+                    </FactGrid>
                     {cancel.intoTrip ? (
-                      <Typography sx={{ fontSize: 14 }}>{cancel.intoTrip} into the trip</Typography>
+                      <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{cancel.intoTrip} into the trip</Typography>
                     ) : cancel.afterAssign ? (
-                      <Typography sx={{ fontSize: 14 }}>{cancel.afterAssign} after driver assigned</Typography>
+                      <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{cancel.afterAssign} after driver assigned</Typography>
                     ) : cancel.afterRequest ? (
-                      <Typography sx={{ fontSize: 14 }}>{cancel.afterRequest} after request</Typography>
+                      <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{cancel.afterRequest} after request</Typography>
                     ) : null}
-                    <Typography sx={{ fontSize: 14 }}>
-                      Distance covered{" "}
-                      {cancel.actualKm != null ? `${cancel.actualKm} km` : "not recorded"}
-                      {cancel.actualMinutes != null ? ` · ${cancel.actualMinutes} min` : ""}
-                    </Typography>
-                    <Typography sx={{ fontSize: 14, whiteSpace: "pre-wrap" }}>
-                      Reason: {cancel.reason}
-                    </Typography>
+                    <Box sx={{ p: 1.1, borderRadius: "10px", bgcolor: "rgba(180,35,24,0.06)" }}>
+                      <Typography sx={{ fontSize: 11, fontWeight: 700, color: "#B42318", textTransform: "uppercase", mb: 0.35 }}>
+                        Reason
+                      </Typography>
+                      <Typography sx={{ fontSize: 14, fontWeight: 600, whiteSpace: "pre-wrap" }}>{cancel.reason}</Typography>
+                    </Box>
                     {cancel.location ? (
-                      <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
-                        Last location {cancel.location.latitude.toFixed(5)},{" "}
-                        {cancel.location.longitude.toFixed(5)}
+                      <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+                        Last location {cancel.location.latitude.toFixed(5)}, {cancel.location.longitude.toFixed(5)}
                         {cancel.location.at ? ` · ${stamp(cancel.location.at)}` : ""}
                       </Typography>
                     ) : null}
-                    <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+                    <Typography color="text.secondary" sx={{ fontSize: 12 }}>
                       Route {cancel.pickup} → {cancel.dropoff}
                     </Typography>
-                  </Box>
+                  </DetailSection>
                 );
               })()}
+
               {alongRide ? (
-                <Box>
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.4 }}>
-                    <Typography sx={{ fontWeight: 700, fontSize: 13 }}>Shared ride (Along)</Typography>
-                    <Pill tone="warn">Pool</Pill>
-                  </Box>
-                  <Typography sx={{ fontSize: 14 }}>
-                    Pool {poolId || "not recorded"}
-                    {ride.seatIndex != null && ride.seatIndex >= 0 ? ` · seat ${ride.seatIndex + 1}` : ""}
-                    {pool ? ` · ${pool.seatsTaken ?? 0} of ${pool.capacity ?? 3} seats taken` : ""}
-                  </Typography>
+                <DetailSection title="Shared ride (Along)" accent="warn" action={<Pill tone="warn">Pool</Pill>}>
+                  <FactGrid>
+                    <Fact label="Pool" value={poolId || "Not recorded"} />
+                    <Fact
+                      label="Seat"
+                      value={ride.seatIndex != null && ride.seatIndex >= 0 ? `Seat ${ride.seatIndex + 1}` : "—"}
+                    />
+                    <Fact
+                      label="Occupancy"
+                      value={pool ? `${pool.seatsTaken ?? 0} of ${pool.capacity ?? 3}` : "—"}
+                    />
+                    <Fact label="Status" value={pool ? titleCase(pool.status || "open") : poolError || "Loading…"} />
+                  </FactGrid>
                   {pool ? (
                     <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-                      {titleCase(pool.status || "open")} · {pool.rideIds?.length ?? 0} seat booking(s) · driver{" "}
-                      {pool.driverId || "not assigned yet"}
+                      {pool.rideIds?.length ?? 0} seat booking(s) · driver {pool.driverId || "not assigned yet"}
                     </Typography>
-                  ) : poolError ? (
-                    <Typography color="text.secondary" sx={{ fontSize: 13 }}>{poolError}</Typography>
-                  ) : poolId && hasApi() ? (
-                    <Typography color="text.secondary" sx={{ fontSize: 13 }}>Loading pool seats…</Typography>
                   ) : null}
                   {pool?.rideIds?.length ? (
                     <Typography color="text.secondary" sx={{ fontSize: 12, fontFamily: "ui-monospace, monospace", wordBreak: "break-all" }}>
@@ -381,61 +590,55 @@ export function RideDetailDialog({
                       {new Date(pool.updatedAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}
                     </Typography>
                   ) : null}
-                </Box>
+                </DetailSection>
               ) : null}
-              <Box>
-                <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>Route</Typography>
-                <Typography sx={{ fontSize: 14 }}>
-                  Pickup {labelOf(ride.pickup)}
-                  {typeof ride.pickup !== "string" && ride.pickup?.latitude
-                    ? ` · ${ride.pickup.latitude.toFixed(4)}, ${ride.pickup.longitude.toFixed(4)}`
-                    : ""}
-                </Typography>
-                <Typography sx={{ fontSize: 14 }}>
-                  Dropoff {labelOf(ride.dropoff)}
-                  {typeof ride.dropoff !== "string" && ride.dropoff?.latitude
-                    ? ` · ${ride.dropoff.latitude.toFixed(4)}, ${ride.dropoff.longitude.toFixed(4)}`
-                    : ""}
-                </Typography>
-              </Box>
-              {ride.driverLocation ? (
-                <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-                  Driver last seen {ride.driverLocation.latitude.toFixed(4)}, {ride.driverLocation.longitude.toFixed(4)}
-                  {ride.driverLocation.at ? ` · ${new Date(ride.driverLocation.at).toLocaleTimeString()}` : ""}
-                </Typography>
-              ) : null}
-              {ride.customerLocation ? (
-                <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-                  Customer last seen {ride.customerLocation.latitude.toFixed(4)},{" "}
-                  {ride.customerLocation.longitude.toFixed(4)}
-                </Typography>
-              ) : null}
-              <Box>
-                <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>Timeline stamps</Typography>
-                <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-                  Requested {stamp(ride.startedAt || ride.createdAt)}
-                  {ride.assignedAt ? ` · Assigned ${stamp(ride.assignedAt)}` : ""}
-                  {ride.arrivedAt ? ` · Arrived ${stamp(ride.arrivedAt)}` : ""}
-                  {ride.onboardAt ? ` · On trip ${stamp(ride.onboardAt)}` : ""}
-                  {ride.endedAt ? ` · Ended ${stamp(ride.endedAt)}` : ""}
-                </Typography>
-              </Box>
-              {ride.note ? (
-                <Box>
-                  <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.4 }}>Notes</Typography>
-                  <Typography sx={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{ride.note}</Typography>
-                </Box>
-              ) : null}
-              {ride.statusHistory?.length ? (
-                <Box>
-                  <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.6 }}>Status history</Typography>
-                  <Box sx={{ display: "grid", gap: 0.6 }}>
-                    {ride.statusHistory.map((event, index) => (
-                      <Box key={`${event.at}-${index}`}>
-                        <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
-                          {stamp(event.at)} · {titleCase(event.status)}
-                          {event.by ? ` · by ${titleCase(event.by)}` : ""}
+
+              <DetailSection title="Timeline">
+                <Box sx={{ display: "grid", gap: 0.85 }}>
+                  {[
+                    { label: "Requested", at: ride.startedAt || ride.createdAt },
+                    { label: "Assigned", at: ride.assignedAt },
+                    { label: "Arrived", at: ride.arrivedAt },
+                    { label: "On trip", at: ride.onboardAt },
+                    { label: "Ended", at: ride.endedAt },
+                  ]
+                    .filter((row) => row.at)
+                    .map((row) => (
+                      <Box key={row.label} sx={{ display: "flex", justifyContent: "space-between", gap: 2 }}>
+                        <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{row.label}</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 13, fontWeight: 600 }}>
+                          {stamp(row.at)}
                         </Typography>
+                      </Box>
+                    ))}
+                </Box>
+              </DetailSection>
+
+              {ride.note ? (
+                <DetailSection title="Notes">
+                  <Typography sx={{ fontSize: 14, fontWeight: 600, whiteSpace: "pre-wrap" }}>{ride.note}</Typography>
+                </DetailSection>
+              ) : null}
+
+              {ride.statusHistory?.length ? (
+                <DetailSection title="Status history">
+                  <Box sx={{ display: "grid", gap: 0.85 }}>
+                    {ride.statusHistory.map((event, index) => (
+                      <Box
+                        key={`${event.at}-${index}`}
+                        sx={{
+                          display: "grid",
+                          gap: 0.25,
+                          pb: index < (ride.statusHistory?.length || 0) - 1 ? 0.85 : 0,
+                          borderBottom: index < (ride.statusHistory?.length || 0) - 1 ? "1px solid" : "none",
+                          borderColor: "divider",
+                        }}
+                      >
+                        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75, alignItems: "center" }}>
+                          <Typography sx={{ fontSize: 13, fontWeight: 800 }}>{titleCase(event.status)}</Typography>
+                          <Pill tone={statusTone(event.status)}>{stamp(event.at)}</Pill>
+                          {event.by ? <Pill tone="off">by {titleCase(event.by)}</Pill> : null}
+                        </Box>
                         {event.note ? (
                           <Typography color="text.secondary" sx={{ fontSize: 12, whiteSpace: "pre-wrap" }}>
                             {event.note}
@@ -444,22 +647,23 @@ export function RideDetailDialog({
                       </Box>
                     ))}
                   </Box>
-                </Box>
+                </DetailSection>
               ) : null}
+
               {ride.locationTrail?.length ? (
-                <Box>
-                  <Typography sx={{ fontWeight: 700, fontSize: 13, mb: 0.6 }}>
-                    Location trail ({ride.locationTrail.length})
-                  </Typography>
-                  <Box sx={{ display: "grid", gap: 0.3, maxHeight: 140, overflow: "auto" }}>
+                <DetailSection title={`Location trail (${ride.locationTrail.length})`}>
+                  <Box sx={{ display: "grid", gap: 0.45, maxHeight: 160, overflow: "auto" }}>
                     {ride.locationTrail.slice(-12).map((ping, index) => (
                       <Typography key={`${ping.at}-${index}`} color="text.secondary" sx={{ fontSize: 12 }}>
-                        {stamp(ping.at)} · {titleCase(ping.role)} · {ping.latitude.toFixed(5)},{" "}
-                        {ping.longitude.toFixed(5)}
+                        <Box component="span" sx={{ fontWeight: 700, color: "text.primary" }}>
+                          {stamp(ping.at)} · {titleCase(ping.role)}
+                        </Box>
+                        {" · "}
+                        {ping.latitude.toFixed(5)}, {ping.longitude.toFixed(5)}
                       </Typography>
                     ))}
                   </Box>
-                </Box>
+                </DetailSection>
               ) : null}
             </DialogContent>
             <DialogActions sx={{ px: 3, py: 1.5, gap: 1, flexWrap: "wrap" }}>
