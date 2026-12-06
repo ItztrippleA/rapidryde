@@ -240,6 +240,15 @@ class AlongSplitDto {
   joiningRideId?: string;
 }
 
+class SettlementDto {
+  @IsIn(['approve', 'reject'])
+  decision!: 'approve' | 'reject';
+
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
 class LocationDto {
   @Type(() => Number)
   @IsNumber()
@@ -324,6 +333,21 @@ export class RidesController {
     @Body() body: AlongSplitDto,
   ) {
     return this.rides.replyAlongSplit(id, req.user.sub, body);
+  }
+
+  /** Desk releases or waives a cancelled-trip dividend hold. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Post(':id/settlement')
+  settlement(
+    @Req() req: { user: JwtPayload },
+    @Param('id') id: string,
+    @Body() body: SettlementDto,
+  ) {
+    return this.rides.resolveSettlement(id, body.decision, {
+      note: body.note,
+      by: req.user.sub,
+    });
   }
 
   /** Driver poll: open searching rides near me (socket miss / reconnect fallback). */

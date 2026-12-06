@@ -50,6 +50,7 @@ export class RideGateway
       client.data.user = user;
       client.join(`user:${user.sub}`);
       if (user.role === 'driver') client.join(`driver:${user.sub}`);
+      if (user.role === 'admin') client.join('support:desk');
       this.log.debug(`socket connected user=${user.sub} role=${user.role}`);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'auth failed';

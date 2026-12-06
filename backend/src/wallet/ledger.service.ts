@@ -68,10 +68,21 @@ export class LedgerService {
     const ride = await this.store.getRide(rideId);
     if (!ride) return { posted: 0, skipped: 'not_found' as const };
 
-    const settleable =
-      ride.status === 'completed' ||
-      (ride.status === 'cancelled' && ride.fare > 0);
-    if (!settleable) return { posted: 0, skipped: 'not_settled' as const };
+    const cancelReady =
+      ride.status === 'cancelled' &&
+      ride.fare > 0 &&
+      (ride.settlementStatus === 'approved' ||
+        ride.settlementStatus === 'settled');
+    const settleable = ride.status === 'completed' || cancelReady;
+    if (!settleable) {
+      return {
+        posted: 0,
+        skipped:
+          ride.status === 'cancelled' && ride.settlementStatus === 'pending_review'
+            ? ('pending_review' as const)
+            : ('not_settled' as const),
+      };
+    }
 
     let posted = 0;
     const run = async (

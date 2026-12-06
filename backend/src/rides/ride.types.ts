@@ -140,6 +140,19 @@ export type RideSession = {
     { status: 'pending' | 'accepted' | 'declined'; proposedFare: number }
   >;
 
+  /**
+   * Cancelled-trip money hold. Mid-trip dividends stay out of wallets until
+   * desk approves (`approved` → ledger settle) or rejects (`rejected` → waive).
+   */
+  settlementStatus:
+    | 'none'
+    | 'pending_review'
+    | 'approved'
+    | 'rejected'
+    | 'settled';
+  /** Raw cancel reason from the party (before forensic summary). */
+  cancelReason: string;
+
   /** Latest known positions */
   driverLocation: GeoPoint | null;
   customerLocation: GeoPoint | null;
@@ -240,6 +253,12 @@ export function normalizeRide(
       raw.alongApprovals && typeof raw.alongApprovals === 'object'
         ? (raw.alongApprovals as RideSession['alongApprovals'])
         : {},
+    settlementStatus: (['none', 'pending_review', 'approved', 'rejected', 'settled'] as const).includes(
+      raw.settlementStatus as RideSession['settlementStatus'],
+    )
+      ? (raw.settlementStatus as RideSession['settlementStatus'])
+      : 'none',
+    cancelReason: typeof raw.cancelReason === 'string' ? raw.cancelReason : '',
     driverLocation: raw.driverLocation ?? null,
     customerLocation: raw.customerLocation ?? null,
     statusHistory: Array.isArray(raw.statusHistory)

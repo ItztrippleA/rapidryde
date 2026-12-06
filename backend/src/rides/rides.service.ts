@@ -369,6 +369,8 @@ export class RidesService {
       seatIndex: input.seatIndex ?? -1,
       alongJoinPending: Boolean(input.alongJoinPending),
       alongApprovals: input.alongApprovals || {},
+      settlementStatus: 'none' as const,
+      cancelReason: '',
       customerLocation: input.customerLocation
         ? { ...input.customerLocation, at: now }
         : { latitude: input.pickupLat, longitude: input.pickupLng, at: now },
@@ -1113,11 +1115,20 @@ export class RidesService {
             ),
           )
         ).filter(Boolean) as Array<Awaited<ReturnType<PgStore['getRide']>>>;
-        const occupiedSeats = rides.map((ride, index) => {
-          const seatIndex =
+        // Only active cabin mates take seats — cancelled/completed free them.
+        const active = rides.filter((ride) =>
+          openStatuses.has(String(ride?.status)),
+        );
+        const used = new Set<number>();
+        const occupiedSeats = active.map((ride, index) => {
+          let seatIndex =
             ride && Number.isFinite(ride.seatIndex) && ride.seatIndex >= 0
               ? ride.seatIndex
-              : index;
+              : -1;
+          if (seatIndex < 0 || used.has(seatIndex)) {
+            seatIndex = [0, 1, 2].find((slot) => !used.has(slot)) ?? index;
+          }
+          used.add(seatIndex);
           return {
             seatIndex,
             seatLabel: alongSeatLabel(seatIndex),
@@ -1127,6 +1138,10 @@ export class RidesService {
             status: ride?.status || 'searching',
           };
         });
+        const capacity = Math.max(1, Number(pool.capacity) || 3);
+        const freeSeatIndices = [0, 1, 2]
+          .slice(0, capacity)
+          .filter((index) => !used.has(index));
         let pickupLat = pool.pickupLat;
         let pickupLng = pool.pickupLng;
         if (pool.driverId) {
@@ -1141,13 +1156,16 @@ export class RidesService {
             pickupLng = presence.longitude;
           }
         }
-        const live = rides.some((ride) => openStatuses.has(String(ride?.status)));
-        const inProgress = rides.some((ride) => ride?.status === 'on_trip');
+        const live = active.length > 0;
+        const inProgress = active.some((ride) => ride?.status === 'on_trip');
         return {
           ...pool,
           pickupLat,
           pickupLng,
-          freeSeats: Math.max(0, Number(pool.capacity) - Number(pool.seatsTaken)),
+          seatsTaken: occupiedSeats.length,
+          freeSeats: freeSeatIndices.length,
+          freeSeatIndices,
+          freeSeatLabels: freeSeatIndices.map((index) => alongSeatLabel(index)),
           occupiedSeats,
           live,
           inProgress,
@@ -1432,6 +1450,117 @@ export class RidesService {
     void this.dispatchOffers(joining.id, { radiusKm: 8 });
   }
 
+  /**
+   * Desk resolves a cancelled-trip money hold.
+   * - approve → post ledger (driver earnings / customer charge) so withdraw works
+   * - reject → waive dividend; wallet customers are not charged (refund path)
+   */
+  async resolveSettlement(
+    rideId: string,
+    decision: 'approve' | 'reject',
+    opts?: { note?: string; by?: string },
+  ) {
+    const ride = await this.get(rideId);
+    if (ride.status !== 'cancelled') {
+      throw new BadRequestException('Only cancelled rides need settlement review');
+    }
+    if (
+      ride.settlementStatus !== 'pending_review' &&
+      ride.settlementStatus !== 'approved'
+    ) {
+      throw new BadRequestException(
+        ride.settlementStatus === 'settled'
+          ? 'Settlement already posted'
+          : ride.settlementStatus === 'rejected'
+            ? 'Settlement already waived'
+            : 'No pending settlement on this ride',
+      );
+    }
+    const now = Date.now();
+    const note = (opts?.note || '').trim();
+
+    if (decision === 'reject') {
+      const priorFare = ride.fare;
+      const priorEarnings = ride.earnings;
+      ride.settlementStatus = 'rejected';
+      ride.fareHistory.push({
+        fare: 0,
+        quoted: ride.quoted,
+        at: now,
+        by: 'admin',
+        note:
+          note ||
+          `Desk waived cancel dividend (was ₦${priorFare} / driver ₦${priorEarnings})`,
+      });
+      // Waive — no charge / no driver credit. Customer keeps funds (refund equivalent).
+      ride.fare = 0;
+      ride.earnings = 0;
+      ride.updatedAt = now;
+      await this.store.upsertRide(ride);
+      this.bus.toDesk('ride:settlement', {
+        id: ride.id,
+        decision: 'reject',
+        settlementStatus: 'rejected',
+      });
+      if (ride.customerId) {
+        this.bus.toUser(ride.customerId, 'ride:settlement', {
+          id: ride.id,
+          decision: 'reject',
+          settlementStatus: 'rejected',
+          fare: 0,
+        });
+      }
+      if (ride.driverId) {
+        this.bus.toDriver(ride.driverId, 'ride:settlement', {
+          id: ride.id,
+          decision: 'reject',
+          settlementStatus: 'rejected',
+          earnings: 0,
+        });
+      }
+      return ride;
+    }
+
+    ride.settlementStatus = 'approved';
+    ride.fareHistory.push({
+      fare: ride.fare,
+      quoted: ride.quoted,
+      at: now,
+      by: 'admin',
+      note: note || 'Desk approved cancel dividend · posting to wallets',
+    });
+    ride.updatedAt = now;
+    await this.store.upsertRide(ride);
+    await this.jobs.enqueue('ledger.settle', { rideId: ride.id });
+    ride.settlementStatus = 'settled';
+    ride.updatedAt = Date.now();
+    await this.store.upsertRide(ride);
+    this.bus.toDesk('ride:settlement', {
+      id: ride.id,
+      decision: 'approve',
+      settlementStatus: 'settled',
+      fare: ride.fare,
+      earnings: ride.earnings,
+    });
+    if (ride.customerId) {
+      this.bus.toUser(ride.customerId, 'ride:settlement', {
+        id: ride.id,
+        decision: 'approve',
+        settlementStatus: 'settled',
+        fare: ride.fare,
+      });
+    }
+    if (ride.driverId) {
+      this.bus.toDriver(ride.driverId, 'ride:settlement', {
+        id: ride.id,
+        decision: 'approve',
+        settlementStatus: 'settled',
+        earnings: ride.earnings,
+      });
+    }
+    return ride;
+  }
+
   /** One Along car (open or full) so the desk can read its seats. */
   async pool(id: string) {
     const pool = await this.store.getPool(id);
@@ -1670,6 +1799,11 @@ export class RidesService {
     // Desk / disputes: persist who cancelled, after which stage, elapsed time,
     // distance, reason, and last known coordinates on the cancel history row.
     if (status === 'cancelled') {
+      next.cancelReason = (note || '').trim();
+      // Any cancel with a computed fare/earnings waits for desk before wallets move.
+      if (midTripSettlement || next.fare > 0) {
+        next.settlementStatus = 'pending_review';
+      }
       const cancelSummary = buildCancelSummary({
         by,
         priorStatus,
@@ -1727,27 +1861,32 @@ export class RidesService {
       const cancelPayload = {
         id,
         by,
-        ...(midTripSettlement
-          ? {
-              fare: midTripSettlement.fare,
-              earnings: midTripSettlement.earnings,
-              actualKm: midTripSettlement.actualKm,
-              midTripCancel: true,
-              note: note || undefined,
-            }
-          : {}),
+        note: next.cancelReason || note || undefined,
+        settlementStatus: next.settlementStatus,
+        fare: next.fare,
+        earnings: next.earnings,
+        actualKm: next.actualKm,
+        midTripCancel: Boolean(midTripSettlement),
+        priorStatus,
+        customerId: next.customerId,
+        customerName: next.customer?.name,
+        driverId: next.driverId,
+        driverName: next.driver?.name,
+        pickup: next.pickup?.label,
+        dropoff: next.dropoff?.label,
+        payment: next.payment,
       };
       this.bus.toRide(id, 'ride:cancelled', cancelPayload);
       this.bus.toUser(next.customerId, 'ride:cancelled', cancelPayload);
       if (next.driverId) {
         this.bus.toDriver(next.driverId, 'ride:cancelled', cancelPayload);
       }
-      // Pre-trip cancel after assign → flat fee on next ride. Mid-trip already billed.
+      // Desk popup for dispute review (reason + pending dividend hold).
+      this.bus.toDesk('ride:cancelled', cancelPayload);
+      // Pre-trip cancel after assign → flat fee on next ride (still recorded).
+      // Mid-trip money stays pending until desk approves settlement.
       if (by === 'customer' && !midTripSettlement) {
         void this.recordCustomerCancelFee(next, priorStatus, note);
-      }
-      if (midTripSettlement) {
-        void this.jobs.enqueue('ledger.settle', { rideId: id });
       }
     }
 
