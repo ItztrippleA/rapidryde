@@ -270,22 +270,61 @@ export interface OpsPolicy {
   chargePassengerForTraffic: boolean;
 }
 
+export interface SurgeLevel {
+  id: string;
+  /** Shown to the rider, e.g. "Higher demand". */
+  label: string;
+  multiplier: number;
+}
+
+export interface SurgePolicy {
+  enabled: boolean;
+  /** Current demand level id. */
+  levelId: string;
+  /** Hard ceiling, 1.30 at launch. */
+  max: number;
+  levels: SurgeLevel[];
+}
+
+export interface ConsistencyPolicy {
+  enabled: boolean;
+  windowMinutes: number;
+  /** Max difference as a fraction (0.10 = 10%). */
+  windowMaxDifference: number;
+  extendedWindowMinutes: number;
+  extendedMaxDifference: number;
+}
+
 export interface Pricing {
-  /** B — base fare */
+  /** B — base / start fee */
   baseFare: number;
-  /** Rd — flat ₦/km when distanceMode is flat */
+  /** Rd — ₦/km when distanceMode is flat */
   perKm: number;
   /** Rt — ₦/minute */
   perMinute: number;
   minimumFare: number;
-  /** Part of E */
+  /** Part of E — ₦0 on the launch card */
   bookingFee: number;
   cancellationFee: number;
   waitPerMinute: number;
   commissionPercent: number;
-  airportMultiplier: number;
+  /** Night rate multiplier and its 24h window. */
   nightMultiplier: number;
+  nightStartHour: number;
+  nightEndHour: number;
+  holidayMultiplier: number;
+  /** Desk switch: apply the holiday multiplier to every quote. */
+  holidayActive: boolean;
+  /** Reserved — weather adjustments are not applied yet. */
   rainMultiplier: number;
+  /** Fixed airport pickup add-on (₦). */
+  airportAddOn: number;
+  /** Hard cap on stacked condition multipliers. */
+  maxTotalMultiplier: number;
+  /** 1 = exact figures, 50 / 100 = cleaner prices. */
+  roundingStep: number;
+  surge: SurgePolicy;
+  consistency: ConsistencyPolicy;
   intercityPerKm: number;
   /** flat → D×perKm; banded → sum of band slices */
   distanceMode: DistanceMode;

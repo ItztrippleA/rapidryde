@@ -1,7 +1,9 @@
 "use client";
 
-import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
+import AddIcon from "@mui/icons-material/Add";
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import IconButton from "@mui/material/IconButton";
@@ -14,78 +16,410 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Confirm, Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { useEdit } from "@/components/access/Gate";
-import { naira, titleCase, uid } from "@/lib/format";
-import type { Plan, Subscription } from "@/lib/types";
-import { useAdminStore } from "@/store/useAdminStore";
+import { adminLogin, api } from "@/lib/api";
+import { naira, titleCase } from "@/lib/format";
+
+type Plan = {
+  id: string;
+  name: string;
+  price: number;
+  days: number;
+  interval: "day" | "week" | "month" | "quarter" | "year";
+  perk: string;
+  active: boolean;
+};
+
+type Row = {
+  id: string;
+  driverId: string;
+  driverName: string;
+  phone: string;
+  publicCode: string | null;
+  city: string | null;
+  planId: string;
+  planName: string;
+  price: number;
+  status: string;
+  effectiveStatus: string;
+  startedAt: number;
+  expiresAt: number;
+  daysLeft: number;
+  paymentMethod: string;
+  paymentRef: string | null;
+  note: string | null;
+  createdAt: number;
+};
+
+type DriverOption = {
+  id: string;
+  name: string;
+  phone: string;
+  publicCode: string | null;
+  city: string | null;
+  status: string;
+};
+
+type Summary = {
+  active: number;
+  expiringSoon: number;
+  expired: number;
+  cancelled: number;
+  driversWithoutPlan: number;
+  collected30d: number;
+};
+
+type Payload = {
+  summary: Summary;
+  plans: Plan[];
+  subscriptions: Row[];
+  drivers: DriverOption[];
+};
+
+type GrantDraft = {
+  driverId: string;
+  planId: string;
+  days: string;
+  note: string;
+  comp: boolean;
+};
+
+const statusTone = (status: string) =>
+  status === "active" ? "ok" : status === "expired" ? "hot" : "off";
+
+const statusLabel = (status: string) =>
+  status === "active"
+    ? "Active"
+    : status === "expired"
+      ? "Expired"
+      : status === "cancelled"
+        ? "Cancelled"
+        : titleCase(status);
+
+const day = (ms: number | null | undefined) =>
+  ms
+    ? new Date(ms).toLocaleDateString("en-NG", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : "—";
+
+const methodLabel = (method: string) =>
+  method === "paystack"
+    ? "Paystack"
+    : method === "comp"
+      ? "Complimentary"
+      : "Desk";
 
 export function SubscriptionsView() {
   const edit = useEdit();
-  const plans = useAdminStore((state) => state.plans);
-  const subscriptions = useAdminStore((state) => state.subscriptions);
-  const drivers = useAdminStore((state) => state.drivers);
-  const customers = useAdminStore((state) => state.customers);
-  const savePlan = useAdminStore((state) => state.savePlan);
-  const removePlan = useAdminStore((state) => state.removePlan);
-  const saveSubscription = useAdminStore((state) => state.saveSubscription);
-  const removeSubscription = useAdminStore((state) => state.removeSubscription);
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [sub, setSub] = useState<Subscription | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [remove, setRemove] = useState<{ kind: "plan" | "sub"; id: string } | null>(null);
-  const holderName = (item: Subscription) => {
-    const pool = item.holder === "driver" ? drivers : customers;
-    return pool.find((person) => person.id === item.holderId)?.name ?? "Unknown";
-  };
+  const [data, setData] = useState<Payload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [planDraft, setPlanDraft] = useState<Plan | null>(null);
+  const [grant, setGrant] = useState<GrantDraft | null>(null);
+  const [cancelRow, setCancelRow] = useState<Row | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      const payload = await api<Payload>("/admin/subscriptions", { token });
+      setData(payload);
+    } catch (err) {
+      setData(null);
+      setError(
+        err instanceof Error
+          ? `Could not load live subscriptions: ${err.message}`
+          : "Could not load live subscriptions.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.subscriptions ?? []).filter((row) => {
+      if (statusFilter !== "all" && row.effectiveStatus !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        row.driverName.toLowerCase().includes(q) ||
+        row.phone.toLowerCase().includes(q) ||
+        (row.publicCode || "").toLowerCase().includes(q)
+      );
+    });
+  }, [data?.subscriptions, query, statusFilter]);
+
+  function openGrant(row?: Row) {
+    const driverId = row?.driverId ?? data?.drivers[0]?.id ?? "";
+    const planId = row?.planId ?? data?.plans.find((plan) => plan.active)?.id ?? "p_pro";
+    const plan = data?.plans.find((item) => item.id === planId);
+    setGrant({
+      driverId,
+      planId,
+      days: String(plan?.days ?? 30),
+      note: row ? `Extend ${row.driverName}'s plan` : "",
+      comp: false,
+    });
+  }
+
+  async function saveGrant() {
+    if (!grant?.driverId || !grant.planId) return;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const { token } = await adminLogin();
+      const days = Number(grant.days);
+      await api(`/admin/subscriptions/${grant.driverId}/grant`, {
+        method: "POST",
+        token,
+        body: JSON.stringify({
+          planId: grant.planId,
+          ...(Number.isFinite(days) && days > 0 ? { days } : {}),
+          ...(grant.note.trim() ? { note: grant.note.trim() } : {}),
+          ...(grant.comp ? { comp: true } : {}),
+        }),
+      });
+      setGrant(null);
+      setMessage("Plan saved. The driver can go online as soon as it is active.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save that plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function savePlan() {
+    if (!planDraft) return;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const { token } = await adminLogin();
+      await api(`/admin/subscriptions/plans/${planDraft.id}`, {
+        method: "PUT",
+        token,
+        body: JSON.stringify({
+          name: planDraft.name,
+          price: Number(planDraft.price),
+          days: Number(planDraft.days),
+          perk: planDraft.perk,
+          active: planDraft.active,
+        }),
+      });
+      setPlanDraft(null);
+      setMessage("Plan card updated for new checkouts. Existing paid periods are untouched.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update that plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function cancelPlan() {
+    if (!cancelRow) return;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const { token } = await adminLogin();
+      await api(`/admin/subscriptions/${cancelRow.driverId}/cancel`, {
+        method: "POST",
+        token,
+      });
+      const name = cancelRow.driverName;
+      setCancelRow(null);
+      setMessage(`${name} is off the plan and was taken offline.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel that plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const summary = data?.summary;
 
   return (
     <Box>
-      <PageHeader kicker="Money" title="Subscriptions" lede="Plans for drivers and for customers. A live subscription is what the matching app will honour." action={edit ? <Button variant="contained" onClick={() => { setCreating(true); setPlan({ id: uid("p"), name: "", audience: "customer", price: 2500, interval: "month", perk: "", commissionPercent: null, active: true }); }}>Add plan</Button> : null} />
-      <Typography variant="h3" sx={{ mb: 1 }}>Plans</Typography>
+      <PageHeader
+        kicker="Money"
+        title="Driver subscriptions"
+        lede="Plans are the driver's access to the road. A driver needs a live period to go online; the API closes dispatch when it lapses and the scheduler warns at 3 days, 24 hours and 1 hour."
+        action={
+          <Box sx={{ display: "flex", gap: 1 }}>
+            <Button startIcon={<RefreshIcon />} onClick={() => void load()} disabled={loading}>
+              Refresh
+            </Button>
+            {edit ? (
+              <Button
+                variant="contained"
+                startIcon={<AddIcon />}
+                onClick={() => openGrant()}
+                disabled={!data?.drivers.length}
+              >
+                Grant a plan
+              </Button>
+            ) : null}
+          </Box>
+        }
+      />
+
+      {message ? <Alert severity="success" sx={{ mb: 2 }}>{message}</Alert> : null}
+      {error ? <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert> : null}
+
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(4, minmax(0, 1fr))" },
+          gap: 1.5,
+          mb: 3,
+        }}
+      >
+        <Stat label="Active drivers" value={summary?.active ?? "—"} note={`${summary?.driversWithoutPlan ?? 0} approved without a plan`} />
+        <Stat label="Expiring in 7 days" value={summary?.expiringSoon ?? "—"} note="Reminder already queued" />
+        <Stat label="Lapsed" value={summary?.expired ?? "—"} note="Off the board until renewed" />
+        <Stat label="Collected (30 days)" value={summary ? naira(summary.collected30d) : "—"} note="Verified Paystack charges" />
+      </Box>
+
+      <Typography variant="h3" sx={{ mb: 1 }}>Plan card</Typography>
       <Box sx={{ overflow: "auto", border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "background.paper", mb: 3 }}>
         <Table size="small">
-          <TableHead><TableRow><TableCell>Plan</TableCell><TableCell>Who</TableCell><TableCell>Price</TableCell><TableCell>Perk</TableCell><TableCell>State</TableCell><TableCell /></TableRow></TableHead>
+          <TableHead>
+            <TableRow>
+              <TableCell>Plan</TableCell>
+              <TableCell>Price</TableCell>
+              <TableCell>Length</TableCell>
+              <TableCell>What it includes</TableCell>
+              <TableCell>State</TableCell>
+              <TableCell />
+            </TableRow>
+          </TableHead>
           <TableBody>
-            {plans.map((item) => (
-              <TableRow key={item.id} hover>
-                <TableCell sx={{ fontWeight: 700 }}>{item.name}</TableCell>
-                <TableCell>{titleCase(item.audience)}</TableCell>
-                <TableCell>{naira(item.price)} / {item.interval}</TableCell>
-                <TableCell>{item.perk}{item.commissionPercent != null ? ` Commission ${item.commissionPercent}%.` : ""}</TableCell>
-                <TableCell><Pill tone={item.active ? "ok" : "off"}>{item.active ? "On sale" : "Hidden"}</Pill></TableCell>
+            {(data?.plans ?? []).map((plan) => (
+              <TableRow key={plan.id} hover>
+                <TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell>
+                <TableCell>
+                  {naira(plan.price)}
+                  <Box sx={{ color: "text.secondary", fontSize: 12 }}>
+                    {naira(Math.round(plan.price / Math.max(1, plan.days)))} / day
+                  </Box>
+                </TableCell>
+                <TableCell>{plan.days} days</TableCell>
+                <TableCell sx={{ maxWidth: 360 }}>{plan.perk}</TableCell>
+                <TableCell>
+                  <Pill tone={plan.active ? "ok" : "off"}>{plan.active ? "On sale" : "Hidden"}</Pill>
+                </TableCell>
                 <TableCell align="right" sx={{ display: edit ? "table-cell" : "none" }}>
-                  <IconButton aria-label={`Edit ${item.name}`} onClick={() => { setCreating(false); setPlan({ ...item }); }}><EditOutlinedIcon /></IconButton>
-                  <IconButton aria-label={`Delete ${item.name}`} onClick={() => setRemove({ kind: "plan", id: item.id })}><DeleteOutlinedIcon /></IconButton>
+                  <IconButton aria-label={`Edit ${plan.name}`} onClick={() => setPlanDraft({ ...plan })}>
+                    <EditOutlinedIcon />
+                  </IconButton>
                 </TableCell>
               </TableRow>
             ))}
+            {!data && loading ? (
+              <TableRow>
+                <TableCell colSpan={6}>Loading the live plan card…</TableCell>
+              </TableRow>
+            ) : null}
           </TableBody>
         </Table>
       </Box>
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1 }}>
-        <Typography variant="h3">Active records</Typography>
-        {edit ? <Button onClick={() => { setCreating(true); setSub({ id: uid("s"), planId: plans[0]?.id ?? "", holder: "customer", holderId: customers[0]?.id ?? "", status: "active", renewsOn: "" }); }}>Add subscription</Button> : null}
+
+      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: { xs: "stretch", sm: "center" }, gap: 1.5, mb: 1, flexWrap: "wrap" }}>
+        <Typography variant="h3">Driver periods</Typography>
+        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+          <TextField
+            size="small"
+            label="Search driver"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            sx={{ minWidth: 200 }}
+          />
+          <TextField
+            select
+            size="small"
+            label="Status"
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+            sx={{ minWidth: 150 }}
+          >
+            <MenuItem value="all">All</MenuItem>
+            <MenuItem value="active">Active</MenuItem>
+            <MenuItem value="expired">Expired</MenuItem>
+            <MenuItem value="cancelled">Cancelled</MenuItem>
+          </TextField>
+        </Box>
       </Box>
+
       <Box sx={{ overflow: "auto", border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "background.paper" }}>
         <Table size="small">
-          <TableHead><TableRow><TableCell>Person</TableCell><TableCell>Plan</TableCell><TableCell>Status</TableCell><TableCell>Renews</TableCell><TableCell /></TableRow></TableHead>
+          <TableHead>
+            <TableRow>
+              <TableCell>Driver</TableCell>
+              <TableCell>Plan</TableCell>
+              <TableCell>Status</TableCell>
+              <TableCell>Period</TableCell>
+              <TableCell>Left</TableCell>
+              <TableCell>Paid</TableCell>
+              <TableCell />
+            </TableRow>
+          </TableHead>
           <TableBody>
-            {subscriptions.length === 0 ? (
+            {rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5}>No subscription records yet.</TableCell>
+                <TableCell colSpan={7}>
+                  {loading ? "Loading live periods…" : "No periods match this filter yet."}
+                </TableCell>
               </TableRow>
             ) : null}
-            {subscriptions.map((item) => (
-              <TableRow key={item.id} hover>
-                <TableCell sx={{ fontWeight: 700 }}>{holderName(item)}<Box sx={{ color: "text.secondary", fontSize: 12 }}>{titleCase(item.holder)}</Box></TableCell>
-                <TableCell>{plans.find((entry) => entry.id === item.planId)?.name ?? "Removed plan"}</TableCell>
-                <TableCell><Pill tone={item.status === "active" ? "ok" : item.status === "past_due" ? "warn" : "off"}>{titleCase(item.status)}</Pill></TableCell>
-                <TableCell>{item.renewsOn}</TableCell>
-                <TableCell align="right" sx={{ display: edit ? "table-cell" : "none" }}>
-                  <IconButton aria-label="Edit subscription" onClick={() => { setCreating(false); setSub({ ...item }); }}><EditOutlinedIcon /></IconButton>
-                  <IconButton aria-label="Delete subscription" onClick={() => setRemove({ kind: "sub", id: item.id })}><DeleteOutlinedIcon /></IconButton>
+            {rows.map((row) => (
+              <TableRow key={row.id} hover>
+                <TableCell sx={{ fontWeight: 700 }}>
+                  {row.driverName}
+                  <Box sx={{ color: "text.secondary", fontSize: 12, fontWeight: 400 }}>
+                    {row.publicCode ? `${row.publicCode} · ` : ""}
+                    {row.phone}
+                  </Box>
+                </TableCell>
+                <TableCell>{row.planName}</TableCell>
+                <TableCell>
+                  <Pill tone={statusTone(row.effectiveStatus)}>{statusLabel(row.effectiveStatus)}</Pill>
+                </TableCell>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>
+                  {day(row.startedAt)}
+                  <Box sx={{ color: "text.secondary", fontSize: 12 }}>to {day(row.expiresAt)}</Box>
+                </TableCell>
+                <TableCell>
+                  {row.effectiveStatus === "active" ? `${row.daysLeft} days` : "—"}
+                </TableCell>
+                <TableCell>
+                  {naira(row.price)}
+                  <Box sx={{ color: "text.secondary", fontSize: 12 }}>{methodLabel(row.paymentMethod)}</Box>
+                </TableCell>
+                <TableCell align="right" sx={{ display: edit ? "table-cell" : "none", whiteSpace: "nowrap" }}>
+                  <Button size="small" onClick={() => openGrant(row)}>Extend</Button>
+                  {row.effectiveStatus === "active" ? (
+                    <Button size="small" color="error" onClick={() => setCancelRow(row)}>Cancel</Button>
+                  ) : null}
                 </TableCell>
               </TableRow>
             ))}
@@ -93,56 +427,118 @@ export function SubscriptionsView() {
         </Table>
       </Box>
 
-      <Editor open={Boolean(plan)} title={creating ? "New plan" : "Edit plan"} onClose={() => setPlan(null)} onSave={() => { if (!plan || !plan.name.trim()) return; savePlan({ ...plan, price: Number(plan.price) || 0 }, creating); setPlan(null); }}>
-        {plan ? (
+      <Typography sx={{ mt: 1.5, color: "text.secondary", fontSize: 13 }}>
+        A renewal stacks onto the days already paid for. Cancel takes the driver off dispatch immediately unless they are on a live trip.
+      </Typography>
+
+      <Editor
+        open={Boolean(planDraft)}
+        title="Edit plan"
+        onClose={() => setPlanDraft(null)}
+        onSave={() => void savePlan()}
+        saveLabel={saving ? "Saving…" : "Save plan"}
+      >
+        {planDraft ? (
           <>
-            <TextField label="Name" value={plan.name} onChange={(event) => setPlan({ ...plan, name: event.target.value })} />
-            <TextField select label="Audience" value={plan.audience} onChange={(event) => setPlan({ ...plan, audience: event.target.value as Plan["audience"] })}>
-              <MenuItem value="driver">Drivers</MenuItem>
-              <MenuItem value="customer">Customers</MenuItem>
-            </TextField>
-            <TextField label="Price (₦)" type="number" value={plan.price} onChange={(event) => setPlan({ ...plan, price: Number(event.target.value) })} />
-            <TextField select label="Interval" value={plan.interval} onChange={(event) => setPlan({ ...plan, interval: event.target.value as Plan["interval"] })}>
-              <MenuItem value="week">Week</MenuItem>
-              <MenuItem value="month">Month</MenuItem>
-            </TextField>
-            <TextField label="Perk" value={plan.perk} onChange={(event) => setPlan({ ...plan, perk: event.target.value })} multiline minRows={2} />
-            <TextField label="Commission % (drivers, optional)" type="number" value={plan.commissionPercent ?? ""} onChange={(event) => setPlan({ ...plan, commissionPercent: event.target.value === "" ? null : Number(event.target.value) })} />
+            <TextField label="Name" value={planDraft.name} onChange={(event) => setPlanDraft({ ...planDraft, name: event.target.value })} />
+            <TextField label="Price (₦)" type="number" value={planDraft.price} onChange={(event) => setPlanDraft({ ...planDraft, price: Number(event.target.value) })} />
+            <TextField label="Length (days)" type="number" value={planDraft.days} onChange={(event) => setPlanDraft({ ...planDraft, days: Number(event.target.value) })} />
+            <TextField label="What it includes" value={planDraft.perk} onChange={(event) => setPlanDraft({ ...planDraft, perk: event.target.value })} multiline minRows={2} />
             <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <Typography sx={{ fontWeight: 700 }}>On sale</Typography>
-              <Switch checked={plan.active} onChange={(event) => setPlan({ ...plan, active: event.target.checked })} />
+              <Box>
+                <Typography sx={{ fontWeight: 700 }}>On sale</Typography>
+                <Typography sx={{ color: "text.secondary", fontSize: 12 }}>
+                  Hidden plans stay readable for paid periods but cannot be bought.
+                </Typography>
+              </Box>
+              <Switch checked={planDraft.active} onChange={(event) => setPlanDraft({ ...planDraft, active: event.target.checked })} />
             </Box>
           </>
         ) : null}
       </Editor>
-      <Editor open={Boolean(sub)} title={creating ? "New subscription" : "Edit subscription"} onClose={() => setSub(null)} onSave={() => { if (!sub || !sub.planId || !sub.holderId) return; saveSubscription(sub, creating); setSub(null); }}>
-        {sub ? (
+
+      <Editor
+        open={Boolean(grant)}
+        title="Extend or grant a plan"
+        onClose={() => setGrant(null)}
+        onSave={() => void saveGrant()}
+        saveLabel={saving ? "Saving…" : "Save plan"}
+      >
+        {grant ? (
           <>
-            <TextField select label="Plan" value={sub.planId} onChange={(event) => setSub({ ...sub, planId: event.target.value })}>
-              {plans.map((item) => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}
+            <TextField
+              select
+              label="Driver"
+              value={grant.driverId}
+              onChange={(event) => setGrant({ ...grant, driverId: event.target.value })}
+            >
+              {(data?.drivers ?? []).map((driver) => (
+                <MenuItem key={driver.id} value={driver.id}>
+                  {driver.name} · {driver.phone}
+                  {driver.publicCode ? ` · ${driver.publicCode}` : ""}
+                </MenuItem>
+              ))}
             </TextField>
-            <TextField select label="Who" value={sub.holder} onChange={(event) => setSub({ ...sub, holder: event.target.value as Subscription["holder"], holderId: "" })}>
-              <MenuItem value="driver">Driver</MenuItem>
-              <MenuItem value="customer">Customer</MenuItem>
+            <TextField
+              select
+              label="Plan"
+              value={grant.planId}
+              onChange={(event) => {
+                const plan = data?.plans.find((item) => item.id === event.target.value);
+                setGrant({ ...grant, planId: event.target.value, days: String(plan?.days ?? grant.days) });
+              }}
+            >
+              {(data?.plans ?? []).map((plan) => (
+                <MenuItem key={plan.id} value={plan.id}>
+                  {plan.name} · {naira(plan.price)} · {plan.days} days
+                </MenuItem>
+              ))}
             </TextField>
-            <TextField select label="Person" value={sub.holderId} onChange={(event) => setSub({ ...sub, holderId: event.target.value })}>
-              {(sub.holder === "driver" ? drivers : customers).map((person) => <MenuItem key={person.id} value={person.id}>{person.name}</MenuItem>)}
-            </TextField>
-            <TextField select label="Status" value={sub.status} onChange={(event) => setSub({ ...sub, status: event.target.value as Subscription["status"] })}>
-              <MenuItem value="active">Active</MenuItem>
-              <MenuItem value="past_due">Past due</MenuItem>
-              <MenuItem value="cancelled">Cancelled</MenuItem>
-            </TextField>
-            <TextField label="Renews on" value={sub.renewsOn} onChange={(event) => setSub({ ...sub, renewsOn: event.target.value })} />
+            <TextField
+              label="Days to add"
+              type="number"
+              value={grant.days}
+              onChange={(event) => setGrant({ ...grant, days: event.target.value })}
+              helperText="Adds onto any unexpired days. Use this for a goodwill extension."
+            />
+            <TextField
+              label="Desk note (optional)"
+              value={grant.note}
+              onChange={(event) => setGrant({ ...grant, note: event.target.value })}
+              multiline
+              minRows={2}
+            />
+            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <Box>
+                <Typography sx={{ fontWeight: 700 }}>Complimentary</Typography>
+                <Typography sx={{ color: "text.secondary", fontSize: 12 }}>
+                  Record ₦0 collected. Otherwise the list price is logged as a desk grant.
+                </Typography>
+              </Box>
+              <Switch checked={grant.comp} onChange={(event) => setGrant({ ...grant, comp: event.target.checked })} />
+            </Box>
           </>
         ) : null}
       </Editor>
-      <Confirm open={Boolean(remove)} title="Remove this record?" body="A plan also drops the subscriptions that used it." onClose={() => setRemove(null)} onConfirm={() => {
-        if (!remove) return;
-        if (remove.kind === "plan") removePlan(remove.id);
-        else removeSubscription(remove.id);
-        setRemove(null);
-      }} />
+
+      <Confirm
+        open={Boolean(cancelRow)}
+        title="Cancel this driver's plan?"
+        body={`${cancelRow?.driverName ?? "This driver"} loses access now and is taken off dispatch unless they are on a live trip. Paid days are not refunded here.`}
+        confirmLabel="Cancel plan"
+        onClose={() => setCancelRow(null)}
+        onConfirm={() => void cancelPlan()}
+      />
+    </Box>
+  );
+}
+
+function Stat({ label, value, note }: { label: string; value: string | number; note?: string }) {
+  return (
+    <Box sx={{ p: 1.75, border: "1px solid", borderColor: "divider", borderRadius: "10px", bgcolor: "background.paper" }}>
+      <Typography sx={{ fontSize: 12, color: "text.secondary", fontWeight: 600 }}>{label}</Typography>
+      <Typography sx={{ fontSize: 25, fontWeight: 800, lineHeight: 1.25 }}>{value}</Typography>
+      {note ? <Typography sx={{ fontSize: 12, color: "text.secondary" }}>{note}</Typography> : null}
     </Box>
   );
 }

@@ -228,6 +228,8 @@ export const useAdminStore = create<AdminState>()(
         return {
           ...current,
           ...saved,
+          // A pre-launch saved card has no surge policy; start it on the new launch card.
+          pricing: saved.pricing && saved.pricing.surge ? saved.pricing : current.pricing,
           // People + live ops always start from empty defaults; views load the API.
           drivers: current.drivers,
           customers: current.customers,
