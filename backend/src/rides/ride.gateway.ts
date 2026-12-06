@@ -287,6 +287,16 @@ export class RideGateway
       if (ride.status !== 'searching') {
         return { ok: false, error: 'Ride is not searching', status: ride.status };
       }
+      // Cabin mate must approve first — do not fan out or emit ride:none.
+      if (ride.alongJoinPending) {
+        await client.join(`ride:${rideId}`);
+        return {
+          ok: true,
+          offered: 0,
+          reason: 'cabin_pending',
+          alongJoinPending: true,
+        };
+      }
       const fare = Number(body?.fare);
       if (Number.isFinite(fare) && fare > ride.fare) {
         await this.rides.updateFare(rideId, fare, 'customer', 'Fare top-up');

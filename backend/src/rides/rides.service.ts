@@ -371,6 +371,7 @@ export class RidesService {
       alongApprovals: input.alongApprovals || {},
       settlementStatus: 'none' as const,
       cancelReason: '',
+      pendingAlongSplit: null,
       customerLocation: input.customerLocation
         ? { ...input.customerLocation, at: now }
         : { latitude: input.pickupLat, longitude: input.pickupLng, at: now },
@@ -1083,10 +1084,39 @@ export class RidesService {
       throw error;
     }
     await this.store.appendRideToPool(openPool.id, created.ride.id);
+    // Keep the cabin tied to the driver already running this Along.
+    const poolDriverId =
+      openPool.driverId ||
+      existingRides.find((row) => row.driverId)?.driverId ||
+      null;
+    if (poolDriverId && poolDriverId !== openPool.driverId) {
+      const fresh = await this.store.getPool(openPool.id);
+      if (fresh) {
+        await this.store.upsertPool({
+          id: fresh.id,
+          city: fresh.city,
+          classId: fresh.classId,
+          status: fresh.status,
+          driverId: poolDriverId,
+          capacity: fresh.capacity,
+          seatsTaken: fresh.seatsTaken,
+          pickupLabel: fresh.pickupLabel,
+          dropoffLabel: fresh.dropoffLabel,
+          pickupLat: fresh.pickupLat ?? undefined,
+          pickupLng: fresh.pickupLng ?? undefined,
+          dropLat: fresh.dropLat ?? undefined,
+          dropLng: fresh.dropLng ?? undefined,
+          rideIds: fresh.rideIds,
+          scheduledAt: fresh.scheduledAt,
+          createdAt: fresh.createdAt,
+          updatedAt: Date.now(),
+        });
+      }
+    }
     const updatedPool = await this.store.getPool(openPool.id);
     if (needsCabinOk) {
       // Tell riders already on this Along car about the new seat + proposed split.
-      void this.notifyPoolSplitOffers(openPool.id, created.ride.id);
+      await this.notifyPoolSplitOffers(openPool.id, created.ride.id);
     }
     return {
       ...created,
@@ -1158,8 +1188,13 @@ export class RidesService {
         }
         const live = active.length > 0;
         const inProgress = active.some((ride) => ride?.status === 'on_trip');
+        const driverId =
+          pool.driverId ||
+          active.find((row) => Boolean(row?.driverId))?.driverId ||
+          null;
         return {
           ...pool,
+          driverId,
           pickupLat,
           pickupLng,
           seatsTaken: occupiedSeats.length,
@@ -1236,6 +1271,23 @@ export class RidesService {
         freeSeats: Math.max(0, pool.capacity - pool.seatsTaken),
         requiresAccept: true,
       };
+      // Persist so the trip screen can poll if the socket was missed.
+      ride.pendingAlongSplit = {
+        joiningRideId: newRideId,
+        poolId,
+        proposedFare,
+        currentFare: ride.fare,
+        newRiderName: newRide.customer?.name || 'Another rider',
+        newRiderKm: Number(newRide.plannedKm) || 0,
+        seatIndex,
+        seatLabel: alongSeatLabel(seatIndex),
+        seatsTaken: pool.seatsTaken,
+        capacity: pool.capacity,
+        freeSeats: Math.max(0, pool.capacity - pool.seatsTaken),
+        at: Date.now(),
+      };
+      ride.updatedAt = Date.now();
+      await this.store.upsertRide(ride);
       this.bus.toUser(ride.customerId, 'along:split:offer', payload);
       this.bus.toRide(ride.id, 'along:split:offer', payload);
     }
@@ -1267,6 +1319,8 @@ export class RidesService {
     );
     if (!joining) {
       // No gated join — just apply / ignore the fare reply.
+      ride.pendingAlongSplit = null;
+      await this.store.upsertRide(ride);
       if (!body.accept) {
         this.bus.toRide(rideId, 'along:split:reply', {
           rideId,
@@ -1282,6 +1336,9 @@ export class RidesService {
     }
 
     if (!body.accept) {
+      ride.pendingAlongSplit = null;
+      ride.updatedAt = Date.now();
+      await this.store.upsertRide(ride);
       await this.rejectAlongJoin(
         joining.id,
         rideId,
@@ -1335,6 +1392,12 @@ export class RidesService {
     // Apply every cabin rider's new distance share, then unlock driver accept.
     for (const [existingId, row] of Object.entries(joining.alongApprovals || {})) {
       if (row.status !== 'accepted' || !(row.proposedFare > 0)) continue;
+      const existing = await this.store.getRide(existingId);
+      if (existing) {
+        existing.pendingAlongSplit = null;
+        existing.updatedAt = Date.now();
+        await this.store.upsertRide(existing);
+      }
       await this.updateFare(
         existingId,
         row.proposedFare,
@@ -1422,7 +1485,7 @@ export class RidesService {
   /** Cabin approved — offer this join to the pool driver (or nearby Along drivers). */
   private async unlockAlongJoin(joiningRideId: string) {
     const joining = await this.get(joiningRideId);
-    if (!joining.alongJoinPending && joining.status !== 'searching') return;
+    if (!joining.alongJoinPending || joining.status !== 'searching') return;
     joining.alongJoinPending = false;
     joining.updatedAt = Date.now();
     joining.statusHistory.push({

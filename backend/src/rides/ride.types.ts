@@ -152,6 +152,24 @@ export type RideSession = {
     | 'settled';
   /** Raw cancel reason from the party (before forensic summary). */
   cancelReason: string;
+  /**
+   * Existing Along rider: a joiner is waiting for this rider to approve the
+   * split before the driver may accept them.
+   */
+  pendingAlongSplit: {
+    joiningRideId: string;
+    poolId: string;
+    proposedFare: number;
+    currentFare: number;
+    newRiderName: string;
+    newRiderKm: number;
+    seatIndex: number;
+    seatLabel: string;
+    seatsTaken: number;
+    capacity: number;
+    freeSeats: number;
+    at: number;
+  } | null;
 
   /** Latest known positions */
   driverLocation: GeoPoint | null;
@@ -259,6 +277,13 @@ export function normalizeRide(
       ? (raw.settlementStatus as RideSession['settlementStatus'])
       : 'none',
     cancelReason: typeof raw.cancelReason === 'string' ? raw.cancelReason : '',
+    pendingAlongSplit:
+      raw.pendingAlongSplit &&
+      typeof raw.pendingAlongSplit === 'object' &&
+      typeof (raw.pendingAlongSplit as { joiningRideId?: string }).joiningRideId ===
+        'string'
+        ? (raw.pendingAlongSplit as RideSession['pendingAlongSplit'])
+        : null,
     driverLocation: raw.driverLocation ?? null,
     customerLocation: raw.customerLocation ?? null,
     statusHistory: Array.isArray(raw.statusHistory)
