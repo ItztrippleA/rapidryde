@@ -67,6 +67,7 @@ type Summary = {
   expiringSoon: number;
   expired: number;
   cancelled: number;
+  commission: number;
   driversWithoutPlan: number;
   collected30d: number;
 };
@@ -294,7 +295,11 @@ export function SubscriptionsView() {
           mb: 3,
         }}
       >
-        <Stat label="Active drivers" value={summary?.active ?? "—"} note={`${summary?.driversWithoutPlan ?? 0} approved without a plan`} />
+        <Stat
+          label="Active drivers"
+          value={summary?.active ?? "—"}
+          note={`${summary?.commission ?? 0} on 10% commission · ${summary?.driversWithoutPlan ?? 0} without access`}
+        />
         <Stat label="Expiring in 7 days" value={summary?.expiringSoon ?? "—"} note="Reminder already queued" />
         <Stat label="Lapsed" value={summary?.expired ?? "—"} note="Off the board until renewed" />
         <Stat label="Collected (30 days)" value={summary ? naira(summary.collected30d) : "—"} note="Verified Paystack charges" />

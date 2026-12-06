@@ -340,7 +340,7 @@ export const appDocs: AppDoc[] = [
         title: "Earnings, pay, wallet",
         items: [
           { title: "Earnings tab", detail: "Today ledger, week rollups, 7-day chart, available balance, queued payouts." },
-          { title: "Driver plan", detail: "Daily/Weekly/Monthly/Quarterly/Yearly plan paid with Paystack. Required to go online; an active plan takes no commission." },
+          { title: "Driver pay", detail: "Paystack plan (0% commission) or 10% per-trip commission. One is required to go online." },
           { title: "Wallet", detail: "Balance + trip credits + wallet:post lines." },
           { title: "Withdraw", detail: "Amount ≤ balance; bank verified/pending; queues payout locally until payout service is live." },
         ],
@@ -374,8 +374,8 @@ export const appDocs: AppDoc[] = [
       { title: "Destination near", detail: "5–20 km · heading ≤90°" },
       { title: "Close / nearby", detail: "0.3 km geofence for ride:nearby" },
       { title: "Voice notes", detail: "45 seconds max" },
-      { title: "Commission", detail: "0% while a driver plan is active; desk-forced trips without a plan use the 10% card rate" },
-      { title: "Driver plans", detail: "Daily ₦2k · Weekly ₦5k · Monthly ₦15k · Quarterly ₦45k · Yearly ₦180k · required to go online" },
+      { title: "Commission", detail: "0% on a paid plan; 10% on pay as you go; desk-forced trips without access use the card rate" },
+      { title: "Driver access", detail: "Daily ₦2k · Weekly ₦5k · Monthly ₦15k · Quarterly ₦45k · Yearly ₦180k, or 10% per trip · required to go online" },
       { title: "Renewal reminders", detail: "Push/email at 3 days, 24 hours and 1 hour; the plan gate returns at expiry" },
     ],
     gaps: [
