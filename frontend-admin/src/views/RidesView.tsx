@@ -60,6 +60,9 @@ export type SessionRow = {
   earnings?: number;
   payment?: string;
   note?: string;
+  /** Cancelled-trip money hold until desk approves/rejects. */
+  settlementStatus?: "none" | "pending_review" | "approved" | "rejected" | "settled";
+  cancelReason?: string;
   driverLocation?: { latitude: number; longitude: number; at?: number } | null;
   customerLocation?: { latitude: number; longitude: number; at?: number } | null;
   statusHistory?: Array<{
@@ -279,7 +282,7 @@ export function RideDetailDialog({
   onUpdated?: (ride: SessionRow) => void;
 }) {
   const { canEdit } = useSession();
-  const [busy, setBusy] = useState<"complete" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"complete" | "cancel" | "approve" | "reject" | null>(null);
   const [actionError, setActionError] = useState("");
   const [confirm, setConfirm] = useState<"complete" | "cancel" | null>(null);
 
@@ -327,6 +330,31 @@ export function RideDetailDialog({
       onClose();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not update ride");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function resolveSettlement(decision: "approve" | "reject") {
+    if (!ride || busy) return;
+    setBusy(decision === "approve" ? "approve" : "reject");
+    setActionError("");
+    try {
+      const { token } = await adminLogin();
+      const next = await api<SessionRow>(`/rides/${encodeURIComponent(ride.id)}/settlement`, {
+        method: "POST",
+        token,
+        body: JSON.stringify({
+          decision,
+          note:
+            decision === "approve"
+              ? "Desk approved cancel dividend"
+              : "Desk waived cancel dividend · customer refund / no charge",
+        }),
+      });
+      onUpdated?.(next);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not resolve settlement");
     } finally {
       setBusy(null);
     }
@@ -519,8 +547,19 @@ export function RideDetailDialog({
               {(() => {
                 const cancel = cancelForensics(ride);
                 if (!cancel) return null;
+                const pending = ride.settlementStatus === "pending_review";
                 return (
-                  <DetailSection title="Cancellation" accent="hot">
+                  <DetailSection
+                    title="Cancellation"
+                    accent="hot"
+                    action={
+                      ride.settlementStatus && ride.settlementStatus !== "none" ? (
+                        <Pill tone={pending ? "warn" : ride.settlementStatus === "rejected" ? "hot" : "ok"}>
+                          {titleCase(ride.settlementStatus.replace(/_/g, " "))}
+                        </Pill>
+                      ) : undefined
+                    }
+                  >
                     <FactGrid>
                       <Fact label="By" value={titleCase(cancel.by)} color="#B42318" />
                       <Fact label="After" value={titleCase(cancel.afterStatus)} />
@@ -545,8 +584,36 @@ export function RideDetailDialog({
                       <Typography sx={{ fontSize: 11, fontWeight: 700, color: "#B42318", textTransform: "uppercase", mb: 0.35 }}>
                         Reason
                       </Typography>
-                      <Typography sx={{ fontSize: 14, fontWeight: 600, whiteSpace: "pre-wrap" }}>{cancel.reason}</Typography>
+                      <Typography sx={{ fontSize: 14, fontWeight: 600, whiteSpace: "pre-wrap" }}>
+                        {ride.cancelReason?.trim() || cancel.reason}
+                      </Typography>
                     </Box>
+                    {pending ? (
+                      <Alert severity="warning">
+                        Trip dividend is on hold. Approve to credit the driver (withdrawable) and charge the customer if
+                        needed. Waive to refund / leave the customer uncharged.
+                      </Alert>
+                    ) : null}
+                    {pending && canEdit("rides") && hasApi() ? (
+                      <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                        <Button
+                          size="small"
+                          color="inherit"
+                          disabled={Boolean(busy)}
+                          onClick={() => void resolveSettlement("reject")}
+                        >
+                          {busy === "reject" ? "…" : "Waive / refund"}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          disabled={Boolean(busy)}
+                          onClick={() => void resolveSettlement("approve")}
+                        >
+                          {busy === "approve" ? "…" : "Approve payout"}
+                        </Button>
+                      </Box>
+                    ) : null}
                     {cancel.location ? (
                       <Typography color="text.secondary" sx={{ fontSize: 12 }}>
                         Last location {cancel.location.latitude.toFixed(5)}, {cancel.location.longitude.toFixed(5)}
@@ -843,13 +910,18 @@ export function RidesView() {
                     ) : null}
                   </TableCell>
                   <TableCell>
-                    <Pill tone={statusTone(ride.status)}>{titleCase(ride.status)}</Pill>
-                    {ride.status === "cancelled" ? (
-                      <Box sx={{ color: "text.secondary", fontSize: 11, mt: 0.3, maxWidth: 160 }}>
-                        {(cancelForensics(ride)?.reason || "").slice(0, 72)}
-                        {(cancelForensics(ride)?.reason || "").length > 72 ? "…" : ""}
-                      </Box>
-                    ) : null}
+                    <Box sx={{ display: "flex", flexDirection: "column", gap: 0.4, alignItems: "flex-start" }}>
+                      <Pill tone={statusTone(ride.status)}>{titleCase(ride.status)}</Pill>
+                      {ride.settlementStatus === "pending_review" ? (
+                        <Pill tone="warn">Dividend pending</Pill>
+                      ) : null}
+                      {ride.status === "cancelled" ? (
+                        <Box sx={{ color: "text.secondary", fontSize: 11, maxWidth: 160 }}>
+                          {(ride.cancelReason || cancelForensics(ride)?.reason || "").slice(0, 72)}
+                          {(ride.cancelReason || cancelForensics(ride)?.reason || "").length > 72 ? "…" : ""}
+                        </Box>
+                      ) : null}
+                    </Box>
                   </TableCell>
                 </TableRow>
               ))

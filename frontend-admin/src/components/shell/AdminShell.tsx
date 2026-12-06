@@ -38,6 +38,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useSession } from "@/components/access/Gate";
 import { Mark } from "@/components/brand/Mark";
+import { CancelDisputeAlert } from "@/components/rides/CancelDisputeAlert";
 import { SignIn } from "@/components/shell/SignIn";
 import { Pill } from "@/components/ui/Chrome";
 import { roleLabel, sectionLabel, type Section } from "@/lib/access";
@@ -222,6 +223,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </AnimatePresence>
         </Box>
       </Box>
+      <CancelDisputeAlert />
     </Box>
   );
 }
