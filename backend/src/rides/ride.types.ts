@@ -130,6 +130,15 @@ export type RideSession = {
   along: boolean;
   poolId: string;
   seatIndex: number;
+  /**
+   * Joining an Along cabin that already has riders — driver cannot accept until
+   * every listed existing ride has `accepted` in alongApprovals.
+   */
+  alongJoinPending: boolean;
+  alongApprovals: Record<
+    string,
+    { status: 'pending' | 'accepted' | 'declined'; proposedFare: number }
+  >;
 
   /** Latest known positions */
   driverLocation: GeoPoint | null;
@@ -226,6 +235,11 @@ export function normalizeRide(
     along: Boolean(raw.along),
     poolId: raw.poolId || '',
     seatIndex: Number.isFinite(raw.seatIndex) ? Number(raw.seatIndex) : -1,
+    alongJoinPending: Boolean(raw.alongJoinPending),
+    alongApprovals:
+      raw.alongApprovals && typeof raw.alongApprovals === 'object'
+        ? (raw.alongApprovals as RideSession['alongApprovals'])
+        : {},
     driverLocation: raw.driverLocation ?? null,
     customerLocation: raw.customerLocation ?? null,
     statusHistory: Array.isArray(raw.statusHistory)

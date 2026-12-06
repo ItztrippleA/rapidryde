@@ -11,6 +11,7 @@ import {
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsIn,
   IsNumber,
   IsOptional,
@@ -224,6 +225,21 @@ class FareDto {
   note?: string;
 }
 
+class AlongSplitDto {
+  @IsBoolean()
+  accept!: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  proposedFare?: number;
+
+  @IsOptional()
+  @IsString()
+  joiningRideId?: string;
+}
+
 class LocationDto {
   @Type(() => Number)
   @IsNumber()
@@ -296,6 +312,18 @@ export class RidesController {
   @Get('pools/:id')
   pool(@Param('id') id: string) {
     return this.rides.pool(id);
+  }
+
+  /** Current Along rider accepts or declines a proposed bill split. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
+  @Post(':id/along-split')
+  alongSplit(
+    @Req() req: { user: JwtPayload },
+    @Param('id') id: string,
+    @Body() body: AlongSplitDto,
+  ) {
+    return this.rides.replyAlongSplit(id, req.user.sub, body);
   }
 
   /** Driver poll: open searching rides near me (socket miss / reconnect fallback). */

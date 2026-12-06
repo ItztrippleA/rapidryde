@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DriversService } from '../drivers/drivers.service';
+import { alongSeatFare, alongSeatLabel } from '../lib/along-fare';
 import { alongDestination, kmBetween } from '../lib/geo';
 import { driverServesClass } from '../lib/vehicle-class';
 import { PricingService } from '../pricing/pricing.service';
@@ -153,6 +154,13 @@ export type CreateRideInput = {
   customerLocation?: { latitude: number; longitude: number };
   /** Match radius around pickup — drivers farther than this are not offered. */
   radiusKm?: number;
+  /** Skip immediate driver fan-out (Along cabin consent still pending). */
+  skipDispatch?: boolean;
+  alongJoinPending?: boolean;
+  alongApprovals?: Record<
+    string,
+    { status: 'pending' | 'accepted' | 'declined'; proposedFare: number }
+  >;
 };
 
 const TRAIL_CAP = 400;
@@ -359,6 +367,8 @@ export class RidesService {
       along: Boolean(input.along) || classId === 'along',
       poolId: input.poolId || '',
       seatIndex: input.seatIndex ?? -1,
+      alongJoinPending: Boolean(input.alongJoinPending),
+      alongApprovals: input.alongApprovals || {},
       customerLocation: input.customerLocation
         ? { ...input.customerLocation, at: now }
         : { latitude: input.pickupLat, longitude: input.pickupLng, at: now },
@@ -367,9 +377,11 @@ export class RidesService {
           status: 'searching',
           at: now,
           by: 'customer',
-          note: openBid
-            ? `Ride requested · open bid (>${RidesService.DRIVER_BID_KM} km)`
-            : 'Ride requested',
+          note: input.alongJoinPending
+            ? 'Along join · waiting for cabin rider approval'
+            : openBid
+              ? `Ride requested · open bid (>${RidesService.DRIVER_BID_KM} km)`
+              : 'Ride requested',
         },
       ],
       fareHistory: openBid
@@ -411,7 +423,7 @@ export class RidesService {
       void this.scheduler.scheduleRideReminders(ride.id, ride.scheduledAt, [
         ride.customerId,
       ]);
-    } else {
+    } else if (!input.skipDispatch && !ride.alongJoinPending) {
       const radiusKm = Math.max(1, Math.min(40, Number(input.radiusKm) || 6));
       void this.jobs.enqueue('dispatch.match', {
         rideId: ride.id,
@@ -421,6 +433,15 @@ export class RidesService {
       });
       // Fan out immediately — memory/redis jobs can lag a few seconds.
       void this.dispatchOffers(ride.id, { radiusKm });
+    } else if (ride.alongJoinPending) {
+      this.bus.toUser(ride.customerId, 'along:join:waiting', {
+        rideId: ride.id,
+        poolId: ride.poolId,
+      });
+      this.bus.toRide(ride.id, 'along:join:waiting', {
+        rideId: ride.id,
+        poolId: ride.poolId,
+      });
     }
     void this.jobs.enqueue('analytics.track', {
       name: 'ride_requested',
@@ -492,6 +513,9 @@ export class RidesService {
     const ride = await this.get(rideId);
     if (ride.status !== 'searching') {
       return { offered: 0, reason: 'not_searching' as const };
+    }
+    if (ride.alongJoinPending) {
+      return { offered: 0, reason: 'cabin_pending' as const };
     }
     const radiusKm = Math.max(1, Number(opts?.radiusKm) || 6);
     const pickup = {
@@ -726,6 +750,7 @@ export class RidesService {
     const catchUps: CatchUp[] = [];
     for (const ride of rides) {
       if (declinedIds.has(ride.id) || this.declinedByDriver.get(driverId)?.has(ride.id)) continue;
+      if (ride.alongJoinPending) continue;
       const rideAlong = Boolean(ride.along) || ride.classId === 'along';
       // Along-on still receives normal private Rydes; only Along rides need the opt-in.
       if (rideAlong && !alongOn) continue;
@@ -889,6 +914,7 @@ export class RidesService {
     }> = [];
     for (const ride of rides) {
       if (declinedIds.has(ride.id)) continue;
+      if (ride.alongJoinPending) continue;
       const rideAlong = Boolean(ride.along) || ride.classId === 'along';
       // Along-on still receives normal private Rydes.
       if (rideAlong && !alongOn) continue;
@@ -997,9 +1023,46 @@ export class RidesService {
     const openPool = pool;
     if (!openPool) throw new BadRequestException('Pool not available');
 
+    const openStatuses = new Set([
+      'searching',
+      'assigned',
+      'to_pickup',
+      'arrived',
+      'on_trip',
+    ]);
+    const existingRides = (
+      await Promise.all(
+        (openPool.rideIds || []).map((id) =>
+          this.store.getRide(id).catch(() => null),
+        ),
+      )
+    ).filter(
+      (row): row is NonNullable<Awaited<ReturnType<PgStore['getRide']>>> =>
+        Boolean(row && openStatuses.has(String(row.status))),
+    );
+    // Another rider is already in the cabin — they must approve the split before
+    // this join is offered to a driver.
+    const needsCabinOk = existingRides.length > 0;
+
     // Claim the seat before creating the ride, so the last seat cannot be sold twice.
     const seat = await this.store.claimPoolSeat(openPool.id);
     if (!seat) throw new BadRequestException('Pool is full');
+
+    const seatIndex =
+      input.seatIndex != null &&
+      Number.isFinite(Number(input.seatIndex)) &&
+      Number(input.seatIndex) >= 0
+        ? Math.min(2, Math.floor(Number(input.seatIndex)))
+        : Math.max(0, Number(seat.seatsTaken) - 1);
+
+    const alongApprovals = needsCabinOk
+      ? Object.fromEntries(
+          existingRides.map((row) => [
+            row.id,
+            { status: 'pending' as const, proposedFare: 0 },
+          ]),
+        )
+      : undefined;
 
     let created;
     try {
@@ -1008,17 +1071,365 @@ export class RidesService {
         along: true,
         poolId: openPool.id,
         classId: input.classId || 'along',
+        seatIndex,
+        skipDispatch: needsCabinOk,
+        alongJoinPending: needsCabinOk,
+        alongApprovals,
       });
     } catch (error) {
       await this.store.releasePoolSeat(openPool.id);
       throw error;
     }
     await this.store.appendRideToPool(openPool.id, created.ride.id);
-    return { ...created, pool: await this.store.getPool(openPool.id) };
+    const updatedPool = await this.store.getPool(openPool.id);
+    if (needsCabinOk) {
+      // Tell riders already on this Along car about the new seat + proposed split.
+      void this.notifyPoolSplitOffers(openPool.id, created.ride.id);
+    }
+    return {
+      ...created,
+      pool: updatedPool,
+      seatIndex,
+      alongJoinPending: needsCabinOk,
+    };
   }
 
-  listPools(city?: string) {
-    return this.store.listOpenPools(city);
+  /** Open Along cars with seat occupancy + live flag for the booker UI. */
+  async listPools(city?: string) {
+    const pools = await this.store.listOpenPools(city);
+    const openStatuses = new Set([
+      'searching',
+      'assigned',
+      'to_pickup',
+      'arrived',
+      'on_trip',
+    ]);
+    return Promise.all(
+      pools.map(async (pool) => {
+        const rides = (
+          await Promise.all(
+            (pool.rideIds || []).map((id) =>
+              this.store.getRide(id).catch(() => null),
+            ),
+          )
+        ).filter(Boolean) as Array<Awaited<ReturnType<PgStore['getRide']>>>;
+        const occupiedSeats = rides.map((ride, index) => {
+          const seatIndex =
+            ride && Number.isFinite(ride.seatIndex) && ride.seatIndex >= 0
+              ? ride.seatIndex
+              : index;
+          return {
+            seatIndex,
+            seatLabel: alongSeatLabel(seatIndex),
+            name: ride?.customer?.name || 'Rider',
+            plannedKm: ride?.plannedKm ?? 0,
+            fare: ride?.fare ?? 0,
+            status: ride?.status || 'searching',
+          };
+        });
+        let pickupLat = pool.pickupLat;
+        let pickupLng = pool.pickupLng;
+        if (pool.driverId) {
+          const presence = await this.store.getPresence(pool.driverId);
+          if (
+            presence?.latitude != null &&
+            presence?.longitude != null &&
+            Number.isFinite(presence.latitude) &&
+            Number.isFinite(presence.longitude)
+          ) {
+            pickupLat = presence.latitude;
+            pickupLng = presence.longitude;
+          }
+        }
+        const live = rides.some((ride) => openStatuses.has(String(ride?.status)));
+        const inProgress = rides.some((ride) => ride?.status === 'on_trip');
+        return {
+          ...pool,
+          pickupLat,
+          pickupLng,
+          freeSeats: Math.max(0, Number(pool.capacity) - Number(pool.seatsTaken)),
+          occupiedSeats,
+          live,
+          inProgress,
+        };
+      }),
+    );
+  }
+
+  /** Existing Along riders: show seat + offer to split when a new seat joins. */
+  private async notifyPoolSplitOffers(poolId: string, newRideId: string) {
+    const pool = await this.store.getPool(poolId);
+    if (!pool) return;
+    const newRide = await this.store.getRide(newRideId);
+    if (!newRide) return;
+    const openStatuses = new Set([
+      'searching',
+      'assigned',
+      'to_pickup',
+      'arrived',
+      'on_trip',
+    ]);
+    const approvals = { ...(newRide.alongApprovals || {}) };
+    let approvalsChanged = false;
+    for (const id of pool.rideIds || []) {
+      if (id === newRideId) continue;
+      const ride = await this.store.getRide(id);
+      if (!ride || !openStatuses.has(ride.status)) continue;
+      const others = (pool.rideIds || [])
+        .filter((rideId) => rideId !== ride.id)
+        .map((rideId) => this.store.getRide(rideId));
+      const siblingRows = (await Promise.all(others)).filter(Boolean) as Array<
+        NonNullable<Awaited<ReturnType<PgStore['getRide']>>>
+      >;
+      const otherKm = siblingRows.map((row) => Number(row.plannedKm) || 1);
+      const corridor = Math.max(
+        Number(ride.quoted) || Number(ride.fare) || 0,
+        Number(newRide.quoted) || Number(newRide.fare) || 0,
+        400,
+      );
+      const proposedFare = alongSeatFare(
+        corridor,
+        otherKm,
+        Number(ride.plannedKm) || 1,
+      );
+      if (!approvals[ride.id] || approvals[ride.id].proposedFare !== proposedFare) {
+        approvals[ride.id] = {
+          status: approvals[ride.id]?.status || 'pending',
+          proposedFare,
+        };
+        approvalsChanged = true;
+      }
+      const seatIndex =
+        Number.isFinite(ride.seatIndex) && ride.seatIndex >= 0
+          ? ride.seatIndex
+          : 0;
+      const payload = {
+        rideId: ride.id,
+        joiningRideId: newRideId,
+        poolId,
+        seatIndex,
+        seatLabel: alongSeatLabel(seatIndex),
+        currentFare: ride.fare,
+        proposedFare,
+        newRiderName: newRide.customer?.name || 'Another rider',
+        newRiderKm: newRide.plannedKm,
+        seatsTaken: pool.seatsTaken,
+        capacity: pool.capacity,
+        freeSeats: Math.max(0, pool.capacity - pool.seatsTaken),
+        requiresAccept: true,
+      };
+      this.bus.toUser(ride.customerId, 'along:split:offer', payload);
+      this.bus.toRide(ride.id, 'along:split:offer', payload);
+    }
+    if (approvalsChanged) {
+      newRide.alongApprovals = approvals;
+      newRide.updatedAt = Date.now();
+      await this.store.upsertRide(newRide);
+    }
+  }
+
+  /** Current Along rider accepts or declines a proposed bill split. */
+  async replyAlongSplit(
+    rideId: string,
+    customerId: string,
+    body: { accept: boolean; proposedFare?: number; joiningRideId?: string },
+  ) {
+    const ride = await this.get(rideId);
+    if (ride.customerId !== customerId) {
+      throw new ForbiddenException('Not your ride');
+    }
+    if (!ride.along && ride.classId !== 'along') {
+      throw new BadRequestException('Not an Along ride');
+    }
+
+    const joining = await this.findPendingAlongJoin(
+      ride.poolId,
+      rideId,
+      body.joiningRideId,
+    );
+    if (!joining) {
+      // No gated join — just apply / ignore the fare reply.
+      if (!body.accept) {
+        this.bus.toRide(rideId, 'along:split:reply', {
+          rideId,
+          accept: false,
+        });
+        return { ok: true, accept: false, fare: ride.fare };
+      }
+      const fare = Number(body.proposedFare);
+      if (!(fare > 0)) {
+        throw new BadRequestException('Missing proposed fare');
+      }
+      return this.updateFare(rideId, fare, 'customer', 'Along split accepted');
+    }
+
+    if (!body.accept) {
+      await this.rejectAlongJoin(
+        joining.id,
+        rideId,
+        'Cabin rider declined the share',
+      );
+      this.bus.toRide(rideId, 'along:split:reply', {
+        rideId,
+        joiningRideId: joining.id,
+        accept: false,
+      });
+      return { ok: true, accept: false, fare: ride.fare, joiningCancelled: true };
+    }
+
+    const proposed =
+      Number(body.proposedFare) > 0
+        ? Number(body.proposedFare)
+        : Number(joining.alongApprovals?.[rideId]?.proposedFare) || 0;
+    if (!(proposed > 0)) {
+      throw new BadRequestException('Missing proposed fare');
+    }
+
+    joining.alongApprovals = {
+      ...(joining.alongApprovals || {}),
+      [rideId]: { status: 'accepted', proposedFare: proposed },
+    };
+    joining.updatedAt = Date.now();
+    await this.store.upsertRide(joining);
+
+    const approvals = Object.values(joining.alongApprovals || {});
+    const allAccepted =
+      approvals.length > 0 &&
+      approvals.every((row) => row.status === 'accepted');
+
+    this.bus.toRide(rideId, 'along:split:reply', {
+      rideId,
+      joiningRideId: joining.id,
+      accept: true,
+      pending: !allAccepted,
+    });
+
+    if (!allAccepted) {
+      return {
+        ok: true,
+        accept: true,
+        pending: true,
+        fare: ride.fare,
+        joiningRideId: joining.id,
+      };
+    }
+
+    // Apply every cabin rider's new distance share, then unlock driver accept.
+    for (const [existingId, row] of Object.entries(joining.alongApprovals || {})) {
+      if (row.status !== 'accepted' || !(row.proposedFare > 0)) continue;
+      await this.updateFare(
+        existingId,
+        row.proposedFare,
+        'customer',
+        'Along split accepted',
+      );
+    }
+    await this.unlockAlongJoin(joining.id);
+    const refreshed = await this.get(rideId);
+    return {
+      ok: true,
+      accept: true,
+      pending: false,
+      fare: refreshed.fare,
+      joiningRideId: joining.id,
+    };
+  }
+
+  private async findPendingAlongJoin(
+    poolId: string,
+    existingRideId: string,
+    joiningRideId?: string,
+  ) {
+    if (joiningRideId) {
+      const row = await this.store.getRide(joiningRideId);
+      if (
+        row &&
+        row.alongJoinPending &&
+        row.status === 'searching' &&
+        row.alongApprovals?.[existingRideId]
+      ) {
+        return row;
+      }
+    }
+    if (!poolId) return null;
+    const pool = await this.store.getPool(poolId);
+    if (!pool) return null;
+    for (const id of pool.rideIds || []) {
+      if (id === existingRideId) continue;
+      const row = await this.store.getRide(id);
+      if (
+        row &&
+        row.alongJoinPending &&
+        row.status === 'searching' &&
+        row.alongApprovals?.[existingRideId]
+      ) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  private async rejectAlongJoin(
+    joiningRideId: string,
+    byRideId: string,
+    note: string,
+  ) {
+    const joining = await this.store.getRide(joiningRideId);
+    if (!joining || joining.status !== 'searching') return;
+    if (joining.alongApprovals?.[byRideId]) {
+      joining.alongApprovals = {
+        ...joining.alongApprovals,
+        [byRideId]: {
+          ...joining.alongApprovals[byRideId],
+          status: 'declined',
+        },
+      };
+    }
+    joining.alongJoinPending = false;
+    await this.store.upsertRide(joining);
+    if (joining.poolId) {
+      await this.store.releasePoolSeat(joining.poolId);
+    }
+    await this.stage(joiningRideId, 'cancelled', 'customer', note);
+    this.bus.toUser(joining.customerId, 'along:join:rejected', {
+      rideId: joiningRideId,
+      reason: note,
+    });
+    this.bus.toRide(joiningRideId, 'along:join:rejected', {
+      rideId: joiningRideId,
+      reason: note,
+    });
+  }
+
+  /** Cabin approved — offer this join to the pool driver (or nearby Along drivers). */
+  private async unlockAlongJoin(joiningRideId: string) {
+    const joining = await this.get(joiningRideId);
+    if (!joining.alongJoinPending && joining.status !== 'searching') return;
+    joining.alongJoinPending = false;
+    joining.updatedAt = Date.now();
+    joining.statusHistory.push({
+      status: 'searching',
+      at: joining.updatedAt,
+      by: 'customer',
+      note: 'Along cabin approved · offering to driver',
+    });
+    await this.store.upsertRide(joining);
+    this.bus.toUser(joining.customerId, 'along:join:ready', {
+      rideId: joining.id,
+      poolId: joining.poolId,
+    });
+    this.bus.toRide(joining.id, 'along:join:ready', {
+      rideId: joining.id,
+      poolId: joining.poolId,
+    });
+    const pool = joining.poolId
+      ? await this.store.getPool(joining.poolId)
+      : null;
+    if (pool?.driverId) {
+      // Prefer the driver already running this Along car.
+      void this.offerOpenRidesToDriver(pool.driverId, { radiusKm: 40 });
+    }
+    void this.dispatchOffers(joining.id, { radiusKm: 8 });
   }
 
   /** One Along car (open or full) so the desk can read its seats. */
@@ -1100,6 +1511,11 @@ export class RidesService {
     if (next.status !== 'searching' && next.driverId && next.driverId !== driverId) {
       throw new BadRequestException('Ride already assigned');
     }
+    if (next.alongJoinPending && !opts?.byAdmin) {
+      throw new BadRequestException(
+        'Waiting for the other passenger to approve the Along share',
+      );
+    }
     next.driverId = driverId;
     next.driver = {
       id: driverId,
@@ -1151,6 +1567,31 @@ export class RidesService {
       rideId: next.id,
       poolId: next.poolId || null,
     });
+    // Keep the Along cabin tied to this driver so joiners see the live car.
+    if (next.poolId) {
+      const pool = await this.store.getPool(next.poolId);
+      if (pool) {
+        await this.store.upsertPool({
+          id: pool.id,
+          city: pool.city,
+          classId: pool.classId,
+          status: pool.status,
+          driverId,
+          capacity: pool.capacity,
+          seatsTaken: pool.seatsTaken,
+          pickupLabel: pool.pickupLabel,
+          dropoffLabel: pool.dropoffLabel,
+          pickupLat: pool.pickupLat ?? undefined,
+          pickupLng: pool.pickupLng ?? undefined,
+          dropLat: pool.dropLat ?? undefined,
+          dropLng: pool.dropLng ?? undefined,
+          rideIds: pool.rideIds,
+          scheduledAt: pool.scheduledAt,
+          createdAt: pool.createdAt,
+          updatedAt: now,
+        });
+      }
+    }
 
     if (next.scheduledAt && next.scheduledAt > Date.now()) {
       void this.scheduler.scheduleRideReminders(next.id, next.scheduledAt, [
@@ -1497,6 +1938,11 @@ export class RidesService {
     const ride = await this.get(rideId);
     if (ride.status !== 'searching' && ride.status !== 'assigned') {
       throw new BadRequestException('Ride not open for bidding');
+    }
+    if (ride.alongJoinPending) {
+      throw new BadRequestException(
+        'Waiting for the other passenger to approve the Along share',
+      );
     }
     if (await this.driverDeclined(driverId, rideId)) {
       throw new BadRequestException('You declined this ride');
