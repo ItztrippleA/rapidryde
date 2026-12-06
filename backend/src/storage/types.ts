@@ -48,6 +48,8 @@ export type StoredUser = {
   ninHash?: string;
   /** Public account code: drivers RRD-3456, customers RR-2342. */
   publicCode?: string;
+  /** How a driver pays for access: paid plan or 10% per trip. */
+  payMode?: 'none' | 'commission' | 'subscription';
   status: 'active' | 'pending' | 'suspended' | 'closed' | 'under_review';
   createdAt: number;
   updatedAt?: number;

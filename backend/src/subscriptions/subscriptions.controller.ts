@@ -109,6 +109,13 @@ export class SubscriptionsController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('driver')
+  @Post('subscriptions/commission')
+  commission(@Req() req: { user: JwtPayload }) {
+    return this.subscriptions.chooseCommission(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('driver')
   @Post('subscriptions/checkout')
   checkout(@Req() req: { user: JwtPayload }, @Body() body: CheckoutDto) {
     return this.subscriptions.checkout(req.user.sub, body.planId);

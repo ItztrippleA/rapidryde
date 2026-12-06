@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS users (
   city TEXT,
   lga TEXT,
   status TEXT NOT NULL DEFAULT 'active',
+  pay_mode TEXT NOT NULL DEFAULT 'none',
   created_at BIGINT NOT NULL,
   updated_at BIGINT
 );
@@ -80,6 +81,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at BIGINT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS identity JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS public_code TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_hash TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pay_mode TEXT NOT NULL DEFAULT 'none';
 CREATE UNIQUE INDEX IF NOT EXISTS users_public_code_uidx ON users (public_code) WHERE public_code IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_nin_hash_uidx ON users (nin_hash) WHERE nin_hash IS NOT NULL;
 
@@ -506,6 +508,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       identity: (row.identity as StoredUser['identity']) || {},
       ninHash: row.nin_hash || undefined,
       publicCode: row.public_code || undefined,
+      payMode: (row.pay_mode as StoredUser['payMode']) || 'none',
       status: row.status,
       createdAt: Number(row.created_at),
       updatedAt: row.updated_at ? Number(row.updated_at) : undefined,
@@ -830,6 +833,19 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       purpose: rows[0].purpose as string,
       expiresAt: Number(rows[0].expires_at),
     } satisfies OtpVerification;
+  }
+
+  /** Driver access choice. Kept out of upsertUser so profile edits cannot reset it. */
+  async setDriverPayMode(
+    driverId: string,
+    mode: 'none' | 'commission' | 'subscription',
+  ) {
+    const { rowCount } = await this.pool.query(
+      `UPDATE users SET pay_mode = $2, updated_at = $3
+       WHERE id = $1 AND role = 'driver'`,
+      [driverId, mode, Date.now()],
+    );
+    return Boolean(rowCount);
   }
 
   async getDriverApplication(
@@ -2501,7 +2517,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
 
   async listDriverAccounts() {
     const { rows } = await this.pool.query(
-      `SELECT id, name, first_name, last_name, phone, public_code, city, status
+      `SELECT id, name, first_name, last_name, phone, public_code, city, status, pay_mode
        FROM users
        WHERE role = 'driver'
        ORDER BY created_at DESC
@@ -2517,6 +2533,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       publicCode: (row.public_code as string) || null,
       city: (row.city as string) || null,
       status: (row.status as string) || 'active',
+      payMode: (row.pay_mode as string) || 'none',
     }));
   }
 
@@ -2643,6 +2660,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       `SELECT COUNT(*)::int AS count
        FROM users u
        WHERE u.role = 'driver' AND u.status = 'active'
+         AND u.pay_mode <> 'commission'
          AND NOT EXISTS (
            SELECT 1 FROM driver_subscriptions s
            WHERE s.driver_id = u.id AND s.status = 'active' AND s.expires_at > $1
@@ -2656,7 +2674,9 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     const { rows } = await this.pool.query(
       `SELECT p.driver_id
        FROM driver_presence p
+       JOIN users u ON u.id = p.driver_id
        WHERE p.online = TRUE AND p.active_ride_id IS NULL
+         AND u.pay_mode <> 'commission'
          AND NOT EXISTS (
            SELECT 1 FROM driver_subscriptions s
            WHERE s.driver_id = p.driver_id AND s.status = 'active' AND s.expires_at > $1

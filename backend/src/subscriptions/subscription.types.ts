@@ -59,6 +59,9 @@ export type SubscriptionReminderLevel =
   | '1h'
   | 'expired';
 
+/** How a driver pays for dispatch access. */
+export type DriverPayMode = 'none' | 'commission' | 'subscription';
+
 export type SubscriptionSnapshot = {
   active: boolean;
   status: 'active' | 'expired' | 'cancelled' | 'none';
@@ -69,6 +72,9 @@ export type SubscriptionSnapshot = {
   expiresAt: number | null;
   daysLeft: number;
   hoursLeft: number;
+  /** 0 on a paid plan, 10 on pay-as-you-go, 0 when access has lapsed. */
+  commissionPercent: number;
+  payMode: DriverPayMode;
   reminder: { level: SubscriptionReminderLevel; message: string } | null;
   subscription: {
     id: string;

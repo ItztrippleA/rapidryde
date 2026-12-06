@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -64,6 +65,7 @@ export class DriversService {
         (current.status === 'on_trip' || current.status === 'busy'),
     );
     if (!onLiveTrip) {
+      await this.assertApprovedForDuty(driverId);
       await this.subscriptions.assertCanGoOnline(driverId);
     }
     const latitude =
@@ -95,6 +97,25 @@ export class DriversService {
       destinationRadiusKm: body.destinationRadiusKm,
       destinationExpiresAt: this.expiryFor(body),
       alongEnabled: body.alongEnabled,
+    });
+  }
+
+  /**
+   * Duty is an approved-account privilege: a driver under review, rejected or
+   * suspended cannot receive trips even if the client calls this directly.
+   * goOnline() skips this only for a live trip that is already in progress.
+   */
+  private async assertApprovedForDuty(driverId: string) {
+    const user = await this.store.findUserById(driverId);
+    if (user?.status === 'active') return;
+    const blocked =
+      user?.status === 'suspended' || user?.status === 'closed';
+    throw new ForbiddenException({
+      code: blocked ? 'account_suspended' : 'account_not_approved',
+      message: blocked
+        ? 'Your account is suspended. Contact the Rapyd Ryd desk before going online.'
+        : 'Your account is still under review. You can go online once the desk approves your documents.',
+      status: user?.status ?? 'missing',
     });
   }
 

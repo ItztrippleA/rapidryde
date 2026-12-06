@@ -23,6 +23,7 @@ import {
   subscriptionWindow,
 } from './subscription.math';
 import type {
+  DriverPayMode,
   DriverSubscriptionRecord,
   DriverSubscriptionRow,
   SubscriptionPaymentMeta,
@@ -31,6 +32,7 @@ import type {
 } from './subscription.types';
 
 const PAYMENT_PURPOSE = 'driver_subscription';
+const COMMISSION_ACCESS_PERCENT = 10;
 
 type WebhookEvent = {
   event?: string;
@@ -113,12 +115,13 @@ export class SubscriptionsService {
   // -------------------------------------------------------------- driver
 
   async me(driverId: string) {
-    const [plans, record] = await Promise.all([
+    const [plans, record, user] = await Promise.all([
       this.plans(),
       this.store.getLatestDriverSubscription(driverId),
+      this.store.findUserById(driverId),
     ]);
     return {
-      ...this.describe(record, plans, Date.now()),
+      ...this.describe(record, plans, Date.now(), user?.payMode ?? 'none'),
       plans,
     };
   }
@@ -127,10 +130,15 @@ export class SubscriptionsService {
     record: DriverSubscriptionRecord | null,
     plans: SubscriptionPlan[],
     now: number,
+    payMode: DriverPayMode = 'none',
   ): SubscriptionSnapshot {
-    const active = Boolean(
+    const paidActive = Boolean(
       record && record.status === 'active' && record.expiresAt > now,
     );
+    // A commission driver is online without a paid period. A live paid plan
+    // wins over a stale preference.
+    const commissionActive = payMode === 'commission' && !paidActive;
+    const active = paidActive || commissionActive;
     const status: SubscriptionSnapshot['status'] = active
       ? 'active'
       : !record
@@ -138,6 +146,24 @@ export class SubscriptionsService {
         : record.status === 'cancelled'
           ? 'cancelled'
           : 'expired';
+
+    if (commissionActive) {
+      return {
+        active: true,
+        status: 'active',
+        planId: 'p_commission',
+        planName: 'Pay as you go',
+        price: 0,
+        startedAt: null,
+        expiresAt: null,
+        daysLeft: 0,
+        hoursLeft: 0,
+        commissionPercent: COMMISSION_ACCESS_PERCENT,
+        payMode: 'commission',
+        reminder: null,
+        subscription: null,
+      };
+    }
     const planName =
       record?.planName ||
       plans.find((plan) => plan.id === record?.planId)?.name ||
@@ -181,6 +207,8 @@ export class SubscriptionsService {
       expiresAt: record?.expiresAt ?? null,
       daysLeft: leftDays,
       hoursLeft: leftHours,
+      commissionPercent: 0,
+      payMode: paidActive ? 'subscription' : payMode,
       reminder,
       subscription: record
         ? {
@@ -204,10 +232,31 @@ export class SubscriptionsService {
       code: 'subscription_required',
       message:
         snapshot.status === 'none'
-          ? 'Choose a subscription plan to go online.'
-          : 'Your subscription has ended. Renew it to go online.',
+          ? 'Choose a paid plan or switch to 10% commission to go online.'
+          : 'Your plan has ended. Renew it or switch to 10% commission to go online.',
       subscription: snapshot.subscription,
     });
+  }
+
+  /** Switch to the no-upfront-fee 10%-per-trip access mode. */
+  async chooseCommission(driverId: string) {
+    const user = await this.store.findUserById(driverId);
+    if (!user || user.role !== 'driver') {
+      throw new NotFoundException('Driver not found.');
+    }
+    if (user.status !== 'active') {
+      throw new BadRequestException(
+        'Your driver account must be approved before you can go online.',
+      );
+    }
+    const current = await this.me(driverId);
+    if (current.active && current.payMode === 'subscription') {
+      throw new BadRequestException(
+        'You already have an active paid plan. 10% commission can start after it ends.',
+      );
+    }
+    await this.store.setDriverPayMode(driverId, 'commission');
+    return this.me(driverId);
   }
 
   async checkout(driverId: string, planId: string) {
@@ -402,6 +451,8 @@ export class SubscriptionsService {
       },
       row,
     });
+    // A paid period takes over from pay-as-you-go access.
+    await this.store.setDriverPayMode(meta.driverId, 'subscription');
     if (!settled) {
       // The app confirm or the webhook already settled this reference.
       return this.store.getLatestDriverSubscription(meta.driverId);
@@ -442,8 +493,13 @@ export class SubscriptionsService {
     }
     const latest = [...latestByDriver.values()];
     const active = latest.filter((row) => row.effectiveStatus === 'active');
+    const commission = drivers.filter(
+      (driver) =>
+        driver.payMode === 'commission' && driver.status === 'active',
+    ).length;
     const summary = {
       active: active.length,
+      commission,
       expiringSoon: active.filter((row) => row.expiresAt <= now + 7 * DAY_MS)
         .length,
       expired: latest.filter((row) => row.effectiveStatus === 'expired').length,
@@ -518,6 +574,7 @@ export class SubscriptionsService {
       updatedAt: now,
     };
     await this.store.replaceActiveDriverSubscription(row);
+    await this.store.setDriverPayMode(driverId, 'subscription');
     await this.store.cancelSubscriptionReminders(driverId);
     return this.me(driverId);
   }
@@ -525,6 +582,7 @@ export class SubscriptionsService {
   async cancel(driverId: string) {
     await this.store.cancelActiveDriverSubscriptions(driverId, Date.now());
     await this.store.cancelSubscriptionReminders(driverId);
+    await this.store.setDriverPayMode(driverId, 'none');
     await this.store.forceDriverOffline(driverId);
     return this.me(driverId);
   }
@@ -549,7 +607,12 @@ export class SubscriptionsService {
           expiresAt: row.expiresAt,
         },
       });
-      await this.store.forceDriverOffline(row.driverId);
+      // An old paid period ending must not cut a driver who is already on the
+      // 10%-commission access mode.
+      const user = await this.store.findUserById(row.driverId);
+      if (user?.payMode !== 'commission') {
+        await this.store.forceDriverOffline(row.driverId);
+      }
     }
 
     const active = await this.store.listActiveSubscriptionsExpiring(

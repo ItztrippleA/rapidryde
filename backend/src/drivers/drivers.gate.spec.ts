@@ -1,0 +1,59 @@
+// Keep this unit test free of Nest bootstrap/ESM-only config imports.
+jest.mock('../storage/pg-store', () => ({ PgStore: class PgStore {} }));
+jest.mock('../subscriptions/subscriptions.service', () => ({
+  SubscriptionsService: class SubscriptionsService {},
+}));
+
+import { ForbiddenException } from '@nestjs/common';
+import { DriversService } from './drivers.service';
+
+describe('DriversService duty approval gate', () => {
+  const subscriptions = { assertCanGoOnline: jest.fn() };
+
+  function harness(status: string) {
+    const store = {
+      getPresence: jest.fn().mockResolvedValue(null),
+      findUserById: jest.fn().mockResolvedValue({ id: 'driver-1', status }),
+      assertPresenceOnline: jest.fn().mockResolvedValue({ online: true }),
+    };
+    return {
+      service: new DriversService(store as never, subscriptions as never),
+      store,
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    subscriptions.assertCanGoOnline.mockResolvedValue({
+      active: true,
+      status: 'active',
+    });
+  });
+
+  it('refuses duty while the account is under review', async () => {
+    const { service, store } = harness('under_review');
+
+    await expect(service.goOnline('driver-1', {})).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(store.assertPresenceOnline).not.toHaveBeenCalled();
+    expect(subscriptions.assertCanGoOnline).not.toHaveBeenCalled();
+  });
+
+  it('refuses duty while the account is suspended', async () => {
+    const { service } = harness('suspended');
+
+    await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
+      response: { code: 'account_suspended' },
+    });
+  });
+
+  it('allows duty once the account is active', async () => {
+    const { service, store } = harness('active');
+
+    await service.goOnline('driver-1', {});
+
+    expect(subscriptions.assertCanGoOnline).toHaveBeenCalledWith('driver-1');
+    expect(store.assertPresenceOnline).toHaveBeenCalled();
+  });
+});

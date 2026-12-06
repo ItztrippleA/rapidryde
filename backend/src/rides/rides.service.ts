@@ -1809,11 +1809,14 @@ export class RidesService {
       );
     }
     next.driverId = driverId;
-    // Subscription drivers keep the whole fare; the plan replaced commission.
-    const plan = await this.subscriptions.me(driverId);
-    if (plan.active) {
-      next.commissionPercent = 0;
-      next.earnings = Math.round(next.grossFare > 0 ? next.grossFare : next.fare);
+    // Paid-plan drivers keep the whole fare; pay-as-you-go keeps the 10% rate.
+    const access = await this.subscriptions.me(driverId);
+    if (access.active) {
+      const pct = Math.max(0, Math.min(100, access.commissionPercent || 0));
+      next.commissionPercent = pct;
+      next.earnings = Math.round(
+        (next.grossFare > 0 ? next.grossFare : next.fare) * (1 - pct / 100),
+      );
     }
     next.driver = {
       id: driverId,
