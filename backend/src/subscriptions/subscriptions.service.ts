@@ -645,6 +645,11 @@ export class SubscriptionsService {
     }
   }
 
+  /** Used by dispatch to give paid plans the first 5 seconds of an offer. */
+  async paidDriverIds(driverIds: string[], now = Date.now()) {
+    return this.store.listActivePaidDriverIds(driverIds, now);
+  }
+
   async history(driverId: string, limit = 20): Promise<DriverSubscriptionRow[]> {
     return this.store.listDriverSubscriptions({ driverId, limit });
   }

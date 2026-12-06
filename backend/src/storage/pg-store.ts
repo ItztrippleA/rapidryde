@@ -2537,6 +2537,21 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
+  /** Paid plans only; commission access is deliberately excluded. */
+  async listActivePaidDriverIds(
+    driverIds: string[],
+    now = Date.now(),
+  ): Promise<Set<string>> {
+    if (!driverIds.length) return new Set();
+    const { rows } = await this.pool.query(
+      `SELECT DISTINCT driver_id FROM driver_subscriptions
+       WHERE driver_id = ANY($1::text[])
+         AND status = 'active' AND expires_at > $2`,
+      [driverIds, now],
+    );
+    return new Set(rows.map((row) => row.driver_id as string));
+  }
+
   async getLatestDriverSubscription(
     driverId: string,
   ): Promise<DriverSubscriptionRecord | null> {

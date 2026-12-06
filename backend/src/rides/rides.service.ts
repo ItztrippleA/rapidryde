@@ -13,6 +13,10 @@ import { PricingService } from '../pricing/pricing.service';
 import { PromosService } from '../promos/promos.service';
 import { JobsService } from '../queue/jobs.service';
 import { RoutingService } from '../routing/routing.service';
+import {
+  PAID_OFFER_HEADSTART_MS,
+  splitOfferRecipients,
+} from './offer-priority';
 import { makeCharge } from './trip-charges';
 import { WaitingService } from './waiting.service';
 import { SchedulerService } from '../scheduler/scheduler.service';
@@ -184,6 +188,10 @@ export class RidesService {
   private readonly log = new Logger(RidesService.name);
   /** driverId → rideIds they declined — skip re-offer until a new ride is placed. */
   private readonly declinedByDriver = new Map<string, Set<string>>();
+  /** One delayed second wave per ride, so repeat dispatch calls do not stack. */
+  private readonly priorityWindows = new Map<string, ReturnType<typeof setTimeout>>();
+  /** One delayed catch-up per driver who comes online inside an offer window. */
+  private readonly delayedCatchUps = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly store: PgStore,
@@ -673,8 +681,12 @@ export class RidesService {
     }
 
     const pay = paymentLabel(ride.payment);
-    const expiresAt = Date.now() + 45_000;
-    for (const match of top) {
+    const paid = await this.subscriptions.paidDriverIds(
+      top.map((match) => match.driverId),
+    );
+    const { priority, standard } = splitOfferRecipients(top, paid);
+
+    const sendOffer = (match: Match, expiresAt: number) => {
       const pickupMin = Math.max(1, Math.round((match.km / 25) * 60));
       this.bus.toDriver(match.driverId, 'ride:offer', {
         id: ride.id,
@@ -704,15 +716,69 @@ export class RidesService {
         classLabel: ride.classLabel || 'Ryde',
         along: Boolean(ride.along) || ride.classId === 'along',
       });
-
       // Do not emit ride:driver yet — customer only sees a bid after the driver
       // adjusts fare (ride:bid) or accepts (assign → ride:driver).
+    };
+
+    for (const match of priority) {
+      sendOffer(match, Date.now() + 45_000);
+    }
+
+    if (standard.length > 0) {
+      if (priority.length === 0) {
+        const expiresAt = Date.now() + 45_000;
+        for (const match of standard) sendOffer(match, expiresAt);
+      } else {
+        // Paid plans get a clean five-second window. The ride is re-read before
+        // the second wave, so an accepted or cancelled trip is never re-offered.
+        this.scheduleStandardOffers(ride.id, () => {
+          const expiresAt = Date.now() + 45_000;
+          for (const match of standard) sendOffer(match, expiresAt);
+        });
+      }
     }
 
     this.log.log(
-      `dispatch ${rideId}: offered to ${top.length} driver(s) within ${radiusKm}km class=${ride.classId || 'ryde'}`,
+      `dispatch ${rideId}: paid=${priority.length} standard=${standard.length}` +
+        (priority.length && standard.length
+          ? ` standard in ${PAID_OFFER_HEADSTART_MS / 1000}s`
+          : '') +
+        ` within ${radiusKm}km class=${ride.classId || 'ryde'}`,
     );
     return { offered: top.length, reason: 'ok' as const };
+  }
+
+  private scheduleStandardOffers(rideId: string, send: () => void) {
+    if (this.priorityWindows.has(rideId)) return;
+    const timer = setTimeout(() => {
+      this.priorityWindows.delete(rideId);
+      void this.get(rideId)
+        .then((current) => {
+          if (
+            current.status === 'searching' &&
+            !current.driverId &&
+            !current.alongJoinPending
+          ) {
+            send();
+          }
+        })
+        .catch(() => undefined);
+    }, PAID_OFFER_HEADSTART_MS);
+    timer.unref?.();
+    this.priorityWindows.set(rideId, timer);
+  }
+
+  private scheduleCommissionCatchUp(
+    driverId: string,
+    opts?: { radiusKm?: number },
+  ) {
+    if (this.delayedCatchUps.has(driverId)) return;
+    const timer = setTimeout(() => {
+      this.delayedCatchUps.delete(driverId);
+      void this.offerOpenRidesToDriver(driverId, opts);
+    }, PAID_OFFER_HEADSTART_MS);
+    timer.unref?.();
+    this.delayedCatchUps.set(driverId, timer);
   }
 
   /**
@@ -748,6 +814,23 @@ export class RidesService {
       status: 'searching',
       limit: 40,
     });
+    // A pay-as-you-go driver who comes online during the paid window waits for
+    // it to close instead of jumping the queue through the catch-up path.
+    const paid = (await this.subscriptions.paidDriverIds([driverId])).has(
+      driverId,
+    );
+    if (!paid) {
+      const now = Date.now();
+      const inWindow = rides.some(
+        (ride) =>
+          now - Number(ride.createdAt || 0) <
+          PAID_OFFER_HEADSTART_MS,
+      );
+      if (inWindow) {
+        this.scheduleCommissionCatchUp(driverId, opts);
+        return { offered: 0, reason: 'priority_window' as const };
+      }
+    }
     let offered = 0;
     const expiresAt = Date.now() + 45_000;
     const declinedIds = new Set(await this.store.declinedRideIdsForDriver(driverId));
@@ -887,6 +970,9 @@ export class RidesService {
       status: 'searching',
       limit: 40,
     });
+    const paid = (await this.subscriptions.paidDriverIds([driverId])).has(
+      driverId,
+    );
     const expiresAt = Date.now() + 45_000;
     const declinedIds = new Set(await this.store.declinedRideIdsForDriver(driverId));
     for (const id of declinedIds) {
@@ -937,6 +1023,15 @@ export class RidesService {
     for (const ride of rides) {
       if (declinedIds.has(ride.id)) continue;
       if (ride.alongJoinPending) continue;
+      // The socket fan-out holds this ride for the paid head start; the poll
+      // fallback must not leak it early either.
+      if (
+        !paid &&
+        Date.now() - Number(ride.createdAt || 0) <
+          PAID_OFFER_HEADSTART_MS
+      ) {
+        continue;
+      }
       const rideAlong = Boolean(ride.along) || ride.classId === 'along';
       // Along-on still receives normal private Rydes.
       if (rideAlong && !alongOn) continue;
