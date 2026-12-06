@@ -13,7 +13,7 @@ Fare = B + (D \times R_d) + (T \times R_t) + E
 | Rd | Price per km | `perKm` (flat) or `bands[]` (banded) |
 | T | Duration (minutes) | quote input |
 | Rt | Price per minute | `perMinute` |
-| E | Extras | `bookingFee` + wait + intercity + airport/night/rain uplift |
+| E | Extras | `bookingFee` + wait + intercity + airport add-on (night/holiday/demand are capped multipliers; rain is reserved) |
 
 Admin can change every factor via `PUT /admin/pricing`. Apps quote via `POST /pricing/quote`.
 

@@ -15,8 +15,8 @@ describe('ops policy', () => {
 
   it('prices additional stop distance and time with class multiplier', () => {
     const fare = additionalStopFare(2, 8, DEFAULT_FARE_FACTORS, 'ryde');
-    // 2×140 + 8×25 = 280 + 200 = 480
-    expect(fare).toBe(480);
+    // 2×250 + 8×35 = 500 + 280 = 780
+    expect(fare).toBe(780);
   });
 
   it('merges nested ops without dropping defaults', () => {

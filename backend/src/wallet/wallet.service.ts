@@ -62,7 +62,7 @@ export class WalletService {
       providerRef: reference,
       amount: value,
       status: 'pending',
-      raw: {},
+      raw: { purpose: 'wallet_topup' },
       createdAt: now,
       updatedAt: now,
     });
@@ -89,6 +89,12 @@ export class WalletService {
     const payment = await this.store.getPaymentByRef(reference);
     if (!payment || payment.userId !== userId) {
       throw new NotFoundException('Funding not found.');
+    }
+    // A driver plan reference must never be redeemed as wallet cash.
+    if ((payment.raw || {}).purpose === 'driver_subscription') {
+      throw new BadRequestException(
+        'That payment is for a driver plan, not a wallet top-up.',
+      );
     }
     if (payment.status === 'succeeded') return this.overview(userId);
 
@@ -128,6 +134,8 @@ export class WalletService {
     const payment = await this.store.getPaymentByRef(reference);
     // Not a wallet top-up we created — ignore rather than guess at an owner.
     if (!payment) return;
+    // A driver plan is settled by SubscriptionsService, never credited as cash.
+    if ((payment.raw || {}).purpose === 'driver_subscription') return;
     if (payment.status === 'succeeded') return;
 
     await this.ledger.post({

@@ -20,6 +20,10 @@ import {
 } from '../promos/promo.types';
 import { normalizeRide, type RideSession } from '../rides/ride.types';
 import type {
+  DriverSubscriptionRecord,
+  DriverSubscriptionRow,
+} from '../subscriptions/subscription.types';
+import type {
   DriverApplication,
   OtpVerification,
   StoredOtp,
@@ -356,6 +360,24 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_ride_idx ON payments (ride_id);
 CREATE INDEX IF NOT EXISTS payments_user_idx ON payments (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS driver_subscriptions (
+  id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan_id TEXT NOT NULL,
+  plan_name TEXT NOT NULL,
+  price BIGINT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  started_at BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  payment_ref TEXT,
+  payment_method TEXT NOT NULL DEFAULT 'paystack',
+  note TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS driver_subscriptions_driver_idx ON driver_subscriptions (driver_id, expires_at DESC);
+CREATE INDEX IF NOT EXISTS driver_subscriptions_status_idx ON driver_subscriptions (status, expires_at);
 `;
 
 @Injectable()
@@ -419,9 +441,12 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     }
 
     const pricing = await this.pool.query(
-      `SELECT id FROM pricing WHERE id = 'default'`,
+      `SELECT id, factors FROM pricing WHERE id = 'default'`,
     );
     if (!pricing.rowCount) {
+      await this.setPricing(DEFAULT_FARE_FACTORS);
+    } else if (!(pricing.rows[0].factors as { surge?: unknown })?.surge) {
+      // One-time move from the pre-launch card (no surge policy) to Abuja launch.
       await this.setPricing(DEFAULT_FARE_FACTORS);
     }
 
@@ -962,6 +987,15 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       ...raw,
       bands: raw.bands ?? DEFAULT_FARE_FACTORS.bands,
       classes: raw.classes ?? DEFAULT_FARE_FACTORS.classes,
+      surge: {
+        ...DEFAULT_FARE_FACTORS.surge,
+        ...(raw.surge || {}),
+        levels: raw.surge?.levels ?? DEFAULT_FARE_FACTORS.surge.levels,
+      },
+      consistency: {
+        ...DEFAULT_FARE_FACTORS.consistency,
+        ...(raw.consistency || {}),
+      },
       ops: {
         ...DEFAULT_FARE_FACTORS.ops,
         ...(raw.ops || {}),
@@ -2375,6 +2409,63 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /**
+   * Settle a paid plan exactly once. The app confirm and the Paystack webhook
+   * can arrive together; the conditional payment update and the period insert
+   * share one transaction, so only one caller adds days and a crash rolls back
+   * the claim instead of leaving a paid reference unspent.
+   */
+  async settleSubscriptionPeriod(opts: {
+    paymentId: string;
+    paymentRaw: Record<string, unknown>;
+    row: DriverSubscriptionRecord;
+  }) {
+    const { row } = opts;
+    return this.withTx(async (client) => {
+      const claim = await client.query(
+        `UPDATE payments SET status = 'succeeded', updated_at = $2
+         WHERE id = $1 AND status <> 'succeeded'
+         RETURNING id`,
+        [opts.paymentId, row.updatedAt],
+      );
+      if (!claim.rowCount) return false;
+
+      const claimedAt = Date.now();
+      await client.query(
+        `UPDATE driver_subscriptions
+         SET status = 'renewed', updated_at = $2
+         WHERE driver_id = $1 AND status = 'active'`,
+        [row.driverId, claimedAt],
+      );
+      await client.query(
+        `INSERT INTO driver_subscriptions (
+           id, driver_id, plan_id, plan_name, price, status, started_at,
+           expires_at, payment_ref, payment_method, note, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+        [
+          row.id,
+          row.driverId,
+          row.planId,
+          row.planName,
+          row.price,
+          row.status,
+          row.startedAt,
+          row.expiresAt,
+          row.paymentRef,
+          row.paymentMethod,
+          row.note,
+          row.createdAt,
+          row.updatedAt,
+        ],
+      );
+      await client.query(
+        `UPDATE payments SET raw = $2::jsonb, updated_at = $3 WHERE id = $1`,
+        [opts.paymentId, JSON.stringify(opts.paymentRaw), claimedAt],
+      );
+      return true;
+    });
+  }
+
   async setPaymentStatus(
     id: string,
     status: string,
@@ -2385,6 +2476,237 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
        SET status = $2, raw = COALESCE($3::jsonb, raw), updated_at = $4
        WHERE id = $1`,
       [id, status, raw ? JSON.stringify(raw) : null, Date.now()],
+    );
+  }
+
+  // ------------------------------------------------- driver subscriptions
+
+  private mapDriverSubscription(row: QueryResultRow): DriverSubscriptionRecord {
+    return {
+      id: row.id as string,
+      driverId: row.driver_id as string,
+      planId: row.plan_id as string,
+      planName: row.plan_name as string,
+      price: Number(row.price),
+      status: row.status as DriverSubscriptionRecord['status'],
+      startedAt: Number(row.started_at),
+      expiresAt: Number(row.expires_at),
+      paymentRef: (row.payment_ref as string) || null,
+      paymentMethod: (row.payment_method as string) || 'paystack',
+      note: (row.note as string) || null,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  async listDriverAccounts() {
+    const { rows } = await this.pool.query(
+      `SELECT id, name, first_name, last_name, phone, public_code, city, status
+       FROM users
+       WHERE role = 'driver'
+       ORDER BY created_at DESC
+       LIMIT 1000`,
+    );
+    return rows.map((row) => ({
+      id: row.id as string,
+      name:
+        (row.name as string) ||
+        [row.first_name, row.last_name].filter(Boolean).join(' ') ||
+        'Driver',
+      phone: (row.phone as string) || '',
+      publicCode: (row.public_code as string) || null,
+      city: (row.city as string) || null,
+      status: (row.status as string) || 'active',
+    }));
+  }
+
+  async getLatestDriverSubscription(
+    driverId: string,
+  ): Promise<DriverSubscriptionRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM driver_subscriptions
+       WHERE driver_id = $1
+       ORDER BY expires_at DESC, created_at DESC
+       LIMIT 1`,
+      [driverId],
+    );
+    return rows[0] ? this.mapDriverSubscription(rows[0]) : null;
+  }
+
+  async listDriverSubscriptions(opts?: {
+    driverId?: string;
+    limit?: number;
+  }): Promise<DriverSubscriptionRow[]> {
+    const limit = Math.min(1000, Math.max(1, opts?.limit ?? 200));
+    const params: unknown[] = [];
+    const where = opts?.driverId ? 'WHERE s.driver_id = $1' : '';
+    if (opts?.driverId) params.push(opts.driverId);
+    params.push(limit);
+    const { rows } = await this.pool.query(
+      `SELECT s.*, u.name, u.first_name, u.last_name, u.phone, u.public_code, u.city
+       FROM driver_subscriptions s
+       JOIN users u ON u.id = s.driver_id
+       ${where}
+       ORDER BY s.expires_at DESC, s.created_at DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    return rows.map((row) => ({
+      ...this.mapDriverSubscription(row),
+      driverName:
+        (row.name as string) ||
+        [row.first_name, row.last_name].filter(Boolean).join(' ') ||
+        'Driver',
+      phone: (row.phone as string) || '',
+      publicCode: (row.public_code as string) || null,
+      city: (row.city as string) || null,
+    }));
+  }
+
+  /**
+   * Close the current period and open the next one in a single transaction, so
+   * two purchases can never leave a driver with two active rows.
+   */
+  async replaceActiveDriverSubscription(row: DriverSubscriptionRecord) {
+    await this.withTx(async (client) => {
+      await client.query(
+        `UPDATE driver_subscriptions
+         SET status = 'renewed', updated_at = $2
+         WHERE driver_id = $1 AND status = 'active'`,
+        [row.driverId, row.updatedAt],
+      );
+      await client.query(
+        `INSERT INTO driver_subscriptions (
+           id, driver_id, plan_id, plan_name, price, status, started_at,
+           expires_at, payment_ref, payment_method, note, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           expires_at = EXCLUDED.expires_at,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          row.id,
+          row.driverId,
+          row.planId,
+          row.planName,
+          row.price,
+          row.status,
+          row.startedAt,
+          row.expiresAt,
+          row.paymentRef,
+          row.paymentMethod,
+          row.note,
+          row.createdAt,
+          row.updatedAt,
+        ],
+      );
+    });
+  }
+
+  async expireDriverSubscriptions(
+    now = Date.now(),
+  ): Promise<DriverSubscriptionRecord[]> {
+    const { rows } = await this.pool.query(
+      `UPDATE driver_subscriptions
+       SET status = 'expired', updated_at = $1
+       WHERE status = 'active' AND expires_at <= $1
+       RETURNING *`,
+      [now],
+    );
+    return rows.map((row) => this.mapDriverSubscription(row));
+  }
+
+  async cancelActiveDriverSubscriptions(driverId: string, now = Date.now()) {
+    const { rows } = await this.pool.query(
+      `UPDATE driver_subscriptions
+       SET status = 'cancelled', updated_at = $2
+       WHERE driver_id = $1 AND status = 'active'
+       RETURNING *`,
+      [driverId, now],
+    );
+    return rows.map((row) => this.mapDriverSubscription(row));
+  }
+
+  async listActiveSubscriptionsExpiring(now: number, until: number) {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM driver_subscriptions
+       WHERE status = 'active' AND expires_at > $1 AND expires_at <= $2
+       ORDER BY expires_at ASC
+       LIMIT 500`,
+      [now, until],
+    );
+    return rows.map((row) => this.mapDriverSubscription(row));
+  }
+
+  async countDriversWithoutActiveSubscription(now = Date.now()) {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*)::int AS count
+       FROM users u
+       WHERE u.role = 'driver' AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM driver_subscriptions s
+           WHERE s.driver_id = u.id AND s.status = 'active' AND s.expires_at > $1
+         )`,
+      [now],
+    );
+    return Number(rows[0]?.count || 0);
+  }
+
+  async listOnlineDriverIdsWithoutSubscription(now = Date.now()) {
+    const { rows } = await this.pool.query(
+      `SELECT p.driver_id
+       FROM driver_presence p
+       WHERE p.online = TRUE AND p.active_ride_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM driver_subscriptions s
+           WHERE s.driver_id = p.driver_id AND s.status = 'active' AND s.expires_at > $1
+         )`,
+      [now],
+    );
+    return rows.map((row) => row.driver_id as string);
+  }
+
+  /** Take a driver off the board, but never out of a live trip. */
+  async forceDriverOffline(driverId: string) {
+    const { rowCount } = await this.pool.query(
+      `UPDATE driver_presence
+       SET status = 'offline', online = FALSE, last_seen_at = $2
+       WHERE driver_id = $1 AND active_ride_id IS NULL`,
+      [driverId, Date.now()],
+    );
+    return (rowCount || 0) > 0;
+  }
+
+  /** Insert only once; a sent reminder must never be reset to pending. */
+  async saveReminderOnce(row: {
+    id: string;
+    kind: string;
+    rideId?: string;
+    userId?: string;
+    fireAt: number;
+    payload?: Record<string, unknown>;
+  }) {
+    await this.pool.query(
+      `INSERT INTO scheduled_reminders (id, kind, ride_id, user_id, fire_at, payload, status, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,'pending',$7)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        row.id,
+        row.kind,
+        row.rideId || null,
+        row.userId || null,
+        row.fireAt,
+        JSON.stringify(row.payload || {}),
+        Date.now(),
+      ],
+    );
+  }
+
+  async cancelSubscriptionReminders(driverId: string) {
+    await this.pool.query(
+      `UPDATE scheduled_reminders SET status = 'cancelled'
+       WHERE user_id = $1 AND status = 'pending' AND kind LIKE 'sub%'`,
+      [driverId],
     );
   }
 }

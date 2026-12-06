@@ -43,6 +43,77 @@ class ClassDto {
   multiplier!: number;
 }
 
+class SurgeLevelDto {
+  @IsString()
+  id!: string;
+
+  @IsString()
+  label!: string;
+
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(5)
+  multiplier!: number;
+}
+
+class SurgeDto {
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  levelId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(5)
+  max?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SurgeLevelDto)
+  levels?: SurgeLevelDto[];
+}
+
+class ConsistencyDto {
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(24 * 60)
+  windowMinutes?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  windowMaxDifference?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(24 * 60)
+  extendedWindowMinutes?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  extendedMaxDifference?: number;
+}
+
 class OpsDto {
   @IsOptional()
   @Type(() => Number)
@@ -181,19 +252,69 @@ export class UpdatePricingDto {
   @Type(() => Number)
   @IsNumber()
   @Min(1)
-  airportMultiplier?: number;
+  nightMultiplier?: number;
+
+  /** 24h clock hour the night rate starts. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(23)
+  nightStartHour?: number;
+
+  /** 24h clock hour the night rate ends. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(23)
+  nightEndHour?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(1)
-  nightMultiplier?: number;
+  holidayMultiplier?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  holidayActive?: boolean;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(1)
   rainMultiplier?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  airportAddOn?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(5)
+  maxTotalMultiplier?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(1000)
+  roundingStep?: number;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SurgeDto)
+  surge?: SurgeDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ConsistencyDto)
+  consistency?: ConsistencyDto;
 
   @IsOptional()
   @Type(() => Number)

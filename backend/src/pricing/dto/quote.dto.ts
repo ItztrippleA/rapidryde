@@ -6,7 +6,22 @@ import {
   IsString,
   Max,
   Min,
+  ValidateNested,
 } from 'class-validator';
+
+class PricePointDto {
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude!: number;
+
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude!: number;
+}
 
 export class QuoteDto {
   @Type(() => Number)
@@ -32,23 +47,8 @@ export class QuoteDto {
   waitMinutes?: number;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0.1)
-  @Max(10)
-  surge?: number;
-
-  @IsOptional()
   @IsBoolean()
   airport?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  night?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  rain?: boolean;
 
   @IsOptional()
   @IsBoolean()
@@ -57,4 +57,15 @@ export class QuoteDto {
   @IsOptional()
   @IsString()
   promoCode?: string;
+
+  /** Origin/destination let the same-route price rule match recent quotes. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PricePointDto)
+  pickup?: PricePointDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PricePointDto)
+  dropoff?: PricePointDto;
 }

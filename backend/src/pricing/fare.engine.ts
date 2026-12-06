@@ -1,13 +1,16 @@
 import {
+  DEFAULT_CONSISTENCY_POLICY,
   DEFAULT_FARE_FACTORS,
   DEFAULT_OPS_POLICY,
+  DEFAULT_SURGE_POLICY,
+  type ConsistencyPolicy,
+  type FareAdjustment,
   type FareBreakdown,
   type FareFactors,
   type OpsPolicy,
   type QuoteInput,
+  type SurgePolicy,
 } from './fare.types';
-
-const STEP = 100;
 
 function bandedDistance(km: number, factors: FareFactors) {
   const bands = [...factors.bands].sort(
@@ -37,8 +40,64 @@ function classMultiplier(factors: FareFactors, classId?: string) {
   return factors.classes.find((item) => item.id === id)?.multiplier ?? 1;
 }
 
-function snap(value: number) {
-  return Math.round(value / STEP) * STEP;
+export function roundToStep(value: number, step: number) {
+  const size = Number.isFinite(step) && step > 0 ? step : 1;
+  return Math.round(value / size) * size;
+}
+
+/** The launch city's clock — an Abuja/Lagos evening is not a server-tz evening. */
+export const LAGOS_TIME_ZONE = 'Africa/Lagos';
+
+const lagosHour = new Intl.DateTimeFormat('en-GB', {
+  timeZone: LAGOS_TIME_ZONE,
+  hour: 'numeric',
+  hourCycle: 'h23',
+});
+
+/** Hour of the day (0–23) in Africa/Lagos, whatever the server timezone is. */
+export function hourInLagos(at: number = Date.now()) {
+  return Number(lagosHour.format(new Date(at)));
+}
+
+/** Night rate window from the desk (10pm–5am at launch), in Africa/Lagos time. */
+export function isNightRate(
+  factors: Pick<FareFactors, 'nightStartHour' | 'nightEndHour'>,
+  at: number = Date.now(),
+) {
+  const hour = hourInLagos(at);
+  const start = Number(factors.nightStartHour);
+  const end = Number(factors.nightEndHour);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start === end) {
+    return false;
+  }
+  return start > end ? hour >= start || hour < end : hour >= start && hour < end;
+}
+
+export function surgePolicy(factors: FareFactors): SurgePolicy {
+  return { ...DEFAULT_SURGE_POLICY, ...(factors.surge || {}) };
+}
+
+export function surgeLevel(factors: FareFactors): {
+  multiplier: number;
+  label: string;
+} {
+  const policy = surgePolicy(factors);
+  const cap = Math.max(1, Number(policy.max) || 1);
+  if (!policy.enabled) return { multiplier: 1, label: '' };
+  const current =
+    policy.levels.find((item) => item.id === policy.levelId) ||
+    policy.levels.find((item) => item.multiplier === 1) ||
+    null;
+  if (!current) return { multiplier: 1, label: '' };
+  return {
+    multiplier: Math.min(cap, Math.max(1, current.multiplier)),
+    label: current.label,
+  };
+}
+
+export function percentLabel(multiplier: number) {
+  const pct = Math.round((multiplier - 1) * 100);
+  return `${pct >= 0 ? '+' : ''}${pct}%`;
 }
 
 type Promo = {
@@ -63,9 +122,11 @@ function promoOff(
 }
 
 /**
- * Fare = B + (D × Rd) + (T × Rt) + E
- * then × class × surge × conditional multipliers, floor at minimum, minus promo.
+ * Standard fare = B + (D × Rd) + (T × Rt) + E
+ * then × class × night × holiday × soft surge (stacked, hard-capped),
+ * add the airport add-on, floor at the minimum fare, round, minus promo.
  * Promos come from admin (Postgres) — no built-in demo codes.
+ * Rain is intentionally not applied yet; weather turns it on later.
  */
 export function calculateFare(
   input: QuoteInput,
@@ -75,28 +136,87 @@ export function calculateFare(
   const km = Math.max(0, Number(input.km) || 0);
   const minutes = Math.max(0, Number(input.minutes) || 0);
   const waitMinutes = Math.max(0, Number(input.waitMinutes) || 0);
-  const surge = Math.max(0.1, Number(input.surge) || 1);
   const classId = input.classId || 'ryde';
   const multiplier = classMultiplier(factors, classId);
+  const at = Number(input.at) || Date.now();
 
   const B = factors.baseFare;
   const distance = distanceCharge(km, factors);
   const time = minutes * factors.perMinute;
-  const bookingFee = factors.bookingFee;
+  const bookingFee = Math.max(0, Number(factors.bookingFee) || 0);
   const waitFee = waitMinutes * factors.waitPerMinute;
-  let surcharge = 0;
-  if (input.intercity) surcharge += Math.max(0, km) * factors.intercityPerKm;
-  // Conditional multipliers contribute into E as additive uplift on the core parts.
-  let conditional = 1;
-  if (input.airport) conditional *= factors.airportMultiplier;
-  if (input.night) conditional *= factors.nightMultiplier;
-  if (input.rain) conditional *= factors.rainMultiplier;
-  const core = B + distance + time;
-  const conditionalExtra = conditional > 1 ? core * (conditional - 1) : 0;
-  const E = bookingFee + waitFee + surcharge + conditionalExtra;
+  const intercity = input.intercity
+    ? Math.max(0, km) * Math.max(0, Number(factors.intercityPerKm) || 0)
+    : 0;
+  const standardFare = B + distance + time + intercity;
 
-  const raw = (B + distance + time + E) * multiplier * surge;
-  const beforePromo = Math.max(factors.minimumFare, snap(raw));
+  const night = input.night ?? isNightRate(factors, at);
+  const holiday = input.holiday ?? Boolean(factors.holidayActive);
+  const surge = surgeLevel(factors);
+  const adjustments: FareAdjustment[] = [];
+
+  let conditional = 1;
+  if (night && factors.nightMultiplier > 1) {
+    conditional *= factors.nightMultiplier;
+    adjustments.push({
+      kind: 'night',
+      label: `Night rate ${percentLabel(factors.nightMultiplier)}`,
+      multiplier: factors.nightMultiplier,
+    });
+  }
+  if (holiday && factors.holidayMultiplier > 1) {
+    conditional *= factors.holidayMultiplier;
+    adjustments.push({
+      kind: 'holiday',
+      label: `Public holiday ${percentLabel(factors.holidayMultiplier)}`,
+      multiplier: factors.holidayMultiplier,
+    });
+  }
+  if (surge.multiplier > 1) {
+    conditional *= surge.multiplier;
+    adjustments.push({
+      kind: 'surge',
+      label: `${surge.label || 'Higher demand'} ${percentLabel(surge.multiplier)}`,
+      multiplier: surge.multiplier,
+    });
+  }
+
+  const maxMultiplier = Math.max(1, Number(factors.maxTotalMultiplier) || 1.5);
+  const conditionalMultiplier = Math.min(maxMultiplier, conditional);
+  const cappedByMax = conditional > conditionalMultiplier + 1e-9;
+  if (cappedByMax) {
+    adjustments.push({
+      kind: 'surge',
+      label: `Total adjustment capped at ${percentLabel(maxMultiplier)}`,
+      multiplier: conditionalMultiplier,
+    });
+  }
+
+  const airportAddOn = input.airport
+    ? Math.max(0, Number(factors.airportAddOn) || 0)
+    : 0;
+  if (airportAddOn > 0) {
+    adjustments.push({
+      kind: 'airport',
+      label: 'Airport pickup',
+      amount: airportAddOn,
+    });
+  }
+
+  const adjusted =
+    standardFare * multiplier * conditionalMultiplier + airportAddOn;
+  const step = Math.max(1, Number(factors.roundingStep) || 1);
+  const rounded = roundToStep(adjusted + bookingFee + waitFee, step);
+  const beforePromo = Math.max(factors.minimumFare, rounded);
+  const minimumApplied = beforePromo > rounded;
+  if (minimumApplied) {
+    adjustments.push({
+      kind: 'minimum',
+      label: 'Minimum fare applied',
+      amount: beforePromo - rounded,
+    });
+  }
+
   const discount = promoOff(beforePromo, input.promoCode, promos);
   const fare = Math.max(factors.minimumFare, beforePromo - discount);
   // Promos are company-funded — driver payout is always on the pre-promo fare.
@@ -109,18 +229,27 @@ export function calculateFare(
     base: Math.round(B),
     distance: Math.round(distance),
     time: Math.round(time),
-    extras: Math.round(E),
     bookingFee: Math.round(bookingFee),
     waitFee: Math.round(waitFee),
-    surcharge: Math.round(surcharge + conditionalExtra),
+    airportAddOn: Math.round(airportAddOn),
+    standardFare: Math.round(standardFare),
+    // Intercity per-km uplift only; the airport fee has its own line.
+    surcharge: Math.round(intercity),
     classMultiplier: multiplier,
-    surge,
+    conditionalMultiplier,
+    cappedByMax,
+    surge: surge.multiplier,
+    night,
+    holiday,
+    minimumApplied,
+    adjustments,
     discount,
     /** Gross fare before promo (what the driver is paid against). */
     grossFare: beforePromo,
     fare,
     driverEarnings,
-    formula: 'Fare = B + (D × Rd) + (T × Rt) + E',
+    formula:
+      'Standard fare = B + (D × Rd) + (T × Rt), then night / holiday / demand multipliers (capped), minimum, rounded',
     factors: {
       baseFare: factors.baseFare,
       perKm: factors.perKm,
@@ -131,6 +260,32 @@ export function calculateFare(
     km,
     minutes,
     classId,
+  };
+}
+
+export function mergeSurge(
+  current: SurgePolicy = DEFAULT_SURGE_POLICY,
+  patch?: Partial<SurgePolicy>,
+): SurgePolicy {
+  return {
+    ...DEFAULT_SURGE_POLICY,
+    ...current,
+    ...(patch || {}),
+    levels:
+      patch?.levels ??
+      current.levels ??
+      DEFAULT_SURGE_POLICY.levels,
+  };
+}
+
+export function mergeConsistency(
+  current: ConsistencyPolicy = DEFAULT_CONSISTENCY_POLICY,
+  patch?: Partial<ConsistencyPolicy>,
+): ConsistencyPolicy {
+  return {
+    ...DEFAULT_CONSISTENCY_POLICY,
+    ...current,
+    ...(patch || {}),
   };
 }
 
@@ -154,8 +309,10 @@ export function mergeOps(
   };
 }
 
-export type FareFactorsPatch = Partial<Omit<FareFactors, 'ops'>> & {
+export type FareFactorsPatch = Partial<Omit<FareFactors, 'ops' | 'surge' | 'consistency'>> & {
   ops?: Partial<OpsPolicy>;
+  surge?: Partial<SurgePolicy>;
+  consistency?: Partial<ConsistencyPolicy>;
 };
 
 export function mergeFactors(
@@ -168,6 +325,11 @@ export function mergeFactors(
     bands: patch.bands ?? current.bands,
     classes: patch.classes ?? current.classes,
     distanceMode: patch.distanceMode ?? current.distanceMode,
+    surge: mergeSurge(current.surge || DEFAULT_SURGE_POLICY, patch.surge),
+    consistency: mergeConsistency(
+      current.consistency || DEFAULT_CONSISTENCY_POLICY,
+      patch.consistency,
+    ),
     ops: mergeOps(current.ops || DEFAULT_OPS_POLICY, patch.ops),
   };
 }

@@ -1,5 +1,7 @@
 /** Passenger seats on an Along cabin (excludes the driver). */
 export const ALONG_SEATS = 3;
+/** Floor for one seat's distance share (mirrors customer lib/fare.ts). */
+export const ALONG_SEAT_MIN = 400;
 
 const SEAT_LABELS = ['Front seat', 'Rear left seat', 'Rear right seat'] as const;
 
@@ -16,7 +18,7 @@ export function alongSeatFare(
   routeQuote: number,
   otherKm: number[],
   yourKm: number,
-  minimumFare = 400,
+  minimumFare = ALONG_SEAT_MIN,
 ) {
   const step = 100;
   const weights = [

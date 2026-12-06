@@ -328,7 +328,7 @@ export class RideGateway
       const fare = Number(body?.fare);
       const ride = await this.rides.get(rideId);
       const openBid = this.rides.requiresDriverBid(ride);
-      // Long trips (>25 km) always bid. Short trips assign unless the client asks to bid.
+      // Long trips (>20 km) always bid. Short trips assign unless the client asks to bid.
       const asBid = openBid || body?.asBid === true;
       const bidFare =
         Number.isFinite(fare) && fare > 0

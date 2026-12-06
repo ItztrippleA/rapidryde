@@ -6,6 +6,7 @@ import {
 import { alongDestination, endOfDayMs, kmBetween } from '../lib/geo';
 import { suggestVehicleClass } from '../lib/vehicle-class';
 import { PgStore } from '../storage/pg-store';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import type {
   DriverApplication,
   StoredUser,
@@ -38,7 +39,10 @@ function textField(...values: unknown[]): string {
 
 @Injectable()
 export class DriversService {
-  constructor(private readonly store: PgStore) {}
+  constructor(
+    private readonly store: PgStore,
+    private readonly subscriptions: SubscriptionsService,
+  ) {}
 
   async goOnline(
     driverId: string,
@@ -53,6 +57,15 @@ export class DriversService {
     } & DestinationPrefs,
   ) {
     const current = await this.store.getPresence(driverId);
+    // A lapsed plan closes dispatch at the source, not just in the app UI — but
+    // a driver already on an accepted trip finishes that trip first.
+    const onLiveTrip = Boolean(
+      current?.activeRideId &&
+        (current.status === 'on_trip' || current.status === 'busy'),
+    );
+    if (!onLiveTrip) {
+      await this.subscriptions.assertCanGoOnline(driverId);
+    }
     const latitude =
       body.latitude != null && Number.isFinite(body.latitude)
         ? body.latitude

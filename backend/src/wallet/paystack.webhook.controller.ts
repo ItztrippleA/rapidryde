@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { PaystackService } from './paystack.service';
 import { WalletService } from './wallet.service';
 
@@ -20,6 +21,7 @@ import { WalletService } from './wallet.service';
 export class PaystackWebhookController {
   constructor(
     private readonly wallet: WalletService,
+    private readonly subscriptions: SubscriptionsService,
     private readonly paystack: PaystackService,
   ) {}
 
@@ -44,8 +46,10 @@ export class PaystackWebhookController {
       throw new BadRequestException('Webhook body is not JSON.');
     }
 
-    // Always 200 once authentic — Paystack retries anything else.
+    // Always 200 once authentic — Paystack retries anything else. Each handler
+    // ignores payments it does not own, so metadata shape cannot misroute one.
     await this.wallet.handleWebhook(event);
+    await this.subscriptions.handleWebhook(event);
     return { received: true };
   }
 }

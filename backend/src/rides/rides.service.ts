@@ -17,6 +17,7 @@ import { makeCharge } from './trip-charges';
 import { WaitingService } from './waiting.service';
 import { SchedulerService } from '../scheduler/scheduler.service';
 import { PgStore } from '../storage/pg-store';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { RideBus } from './ride-bus';
 import {
   makePickupPin,
@@ -25,6 +26,7 @@ import {
   type FareEvent,
   type LocationPing,
   type PaymentMethod,
+  type RideSession,
   type RideStatus,
   type RideStop,
   type StatusEvent,
@@ -142,6 +144,8 @@ export type CreateRideInput = {
   km: number;
   minutes: number;
   classId?: string;
+  /** Pickup is an airport terminal — adds the fixed airport fee. */
+  airport?: boolean;
   promoCode?: string;
   fareOverride?: number;
   payment?: PaymentMethod;
@@ -163,6 +167,15 @@ export type CreateRideInput = {
   >;
 };
 
+/** Pickup labels that name an airport terminal (not an “Airport Road” address). */
+function isAirportPickupLabel(pickup: string) {
+  const label = String(pickup || '');
+  return (
+    /\b(international airport|airport terminal)\b/i.test(label) ||
+    /nnamdi azikiwe|murtala muhammed/i.test(label)
+  );
+}
+
 const TRAIL_CAP = 400;
 const CHAT_CAP = 200;
 
@@ -178,6 +191,7 @@ export class RidesService {
     private readonly promos: PromosService,
     private readonly jobs: JobsService,
     private readonly drivers: DriversService,
+    private readonly subscriptions: SubscriptionsService,
     private readonly scheduler: SchedulerService,
     private readonly routing: RoutingService,
     private readonly waiting: WaitingService,
@@ -237,8 +251,13 @@ export class RidesService {
       km,
       minutes,
       classId: input.classId,
+      airport: input.airport === true || isAirportPickupLabel(input.pickup),
       promoCode: promoCode || undefined,
       customerId: input.customerId,
+      pickup: { latitude: input.pickupLat, longitude: input.pickupLng },
+      dropoff: { latitude: input.dropLat, longitude: input.dropLng },
+      // Confirmed request: remember this price for the same-route rule.
+      remember: km <= RidesService.DRIVER_BID_KM,
     });
     /** Long trips: no customer estimate — drivers set the fare as a bid. */
     const openBid = Number(km) > RidesService.DRIVER_BID_KM;
@@ -1051,12 +1070,25 @@ export class RidesService {
     const seat = await this.store.claimPoolSeat(openPool.id);
     if (!seat) throw new BadRequestException('Pool is full');
 
+    // Honour the rider's pick only when that seat is actually free — after a
+    // cancellation the seat count no longer maps 1:1 to indices.
+    const capacity = Math.max(1, Number(openPool.capacity) || 3);
+    const usedIndices = new Set(
+      existingRides
+        .map((row) => Number(row.seatIndex))
+        .filter((index) => Number.isInteger(index) && index >= 0),
+    );
+    const requested = Number(input.seatIndex);
+    const fallbackSeat = Array.from({ length: capacity }, (_, index) => index).find(
+      (index) => !usedIndices.has(index),
+    );
     const seatIndex =
-      input.seatIndex != null &&
-      Number.isFinite(Number(input.seatIndex)) &&
-      Number(input.seatIndex) >= 0
-        ? Math.min(2, Math.floor(Number(input.seatIndex)))
-        : Math.max(0, Number(seat.seatsTaken) - 1);
+      Number.isInteger(requested) &&
+      requested >= 0 &&
+      requested < capacity &&
+      !usedIndices.has(requested)
+        ? requested
+        : (fallbackSeat ?? Math.max(0, Number(seat.seatsTaken) - 1));
 
     const alongApprovals = needsCabinOk
       ? Object.fromEntries(
@@ -1318,21 +1350,28 @@ export class RidesService {
       body.joiningRideId,
     );
     if (!joining) {
-      // No gated join — just apply / ignore the fare reply.
+      // The join is gone (rejected elsewhere or already settled). Never reprice
+      // a sheet that outlived it, and never take the price from the client.
+      const pending = ride.pendingAlongSplit;
       ride.pendingAlongSplit = null;
       await this.store.upsertRide(ride);
-      if (!body.accept) {
+      const staleFare = Number(pending?.proposedFare) || 0;
+      const sameJoin =
+        !body.joiningRideId ||
+        pending?.joiningRideId === body.joiningRideId;
+      if (!body.accept || !pending || staleFare <= 0 || !sameJoin) {
         this.bus.toRide(rideId, 'along:split:reply', {
           rideId,
           accept: false,
         });
         return { ok: true, accept: false, fare: ride.fare };
       }
-      const fare = Number(body.proposedFare);
-      if (!(fare > 0)) {
-        throw new BadRequestException('Missing proposed fare');
-      }
-      return this.updateFare(rideId, fare, 'customer', 'Along split accepted');
+      return this.updateFare(
+        rideId,
+        staleFare,
+        'customer',
+        'Along split accepted',
+      );
     }
 
     if (!body.accept) {
@@ -1352,12 +1391,13 @@ export class RidesService {
       return { ok: true, accept: false, fare: ride.fare, joiningCancelled: true };
     }
 
+    // The stored split is the price. A client-sent fare is only a legacy
+    // fallback, so a patched app cannot approve itself a cheaper share.
+    const stored = Number(joining.alongApprovals?.[rideId]?.proposedFare) || 0;
     const proposed =
-      Number(body.proposedFare) > 0
-        ? Number(body.proposedFare)
-        : Number(joining.alongApprovals?.[rideId]?.proposedFare) || 0;
+      stored > 0 ? stored : Number(body.proposedFare) || 0;
     if (!(proposed > 0)) {
-      throw new BadRequestException('Missing proposed fare');
+      throw new BadRequestException('Split not ready — try again');
     }
 
     joining.alongApprovals = {
@@ -1398,12 +1438,21 @@ export class RidesService {
         existing.updatedAt = Date.now();
         await this.store.upsertRide(existing);
       }
-      await this.updateFare(
+      const updated = await this.updateFare(
         existingId,
         row.proposedFare,
         'customer',
         'Along split accepted',
       );
+      // A rider who accepted first waited on the others — push their new share
+      // so the trip screen matches what was applied.
+      const farePayload = {
+        id: updated.id,
+        fare: updated.fare,
+        quoted: updated.quoted,
+      };
+      this.bus.toUser(updated.customerId, 'ride:fare', farePayload);
+      this.bus.toRide(updated.id, 'ride:fare', farePayload);
     }
     await this.unlockAlongJoin(joining.id);
     const refreshed = await this.get(rideId);
@@ -1468,9 +1517,7 @@ export class RidesService {
     }
     joining.alongJoinPending = false;
     await this.store.upsertRide(joining);
-    if (joining.poolId) {
-      await this.store.releasePoolSeat(joining.poolId);
-    }
+    // stage() frees the seat this join claimed.
     await this.stage(joiningRideId, 'cancelled', 'customer', note);
     this.bus.toUser(joining.customerId, 'along:join:rejected', {
       rideId: joiningRideId,
@@ -1480,6 +1527,59 @@ export class RidesService {
       rideId: joiningRideId,
       reason: note,
     });
+    // Cabin riders still holding the approve sheet for this dead join must not
+    // keep it — accepting it later would reprice a ride nobody joined.
+    if (joining.poolId) {
+      const pool = await this.store.getPool(joining.poolId);
+      for (const id of pool?.rideIds || []) {
+        if (id === joiningRideId) continue;
+        const mate = await this.store.getRide(id).catch(() => null);
+        if (mate?.pendingAlongSplit?.joiningRideId !== joiningRideId) continue;
+        mate.pendingAlongSplit = null;
+        mate.updatedAt = Date.now();
+        await this.store.upsertRide(mate);
+        const reply = { rideId: mate.id, joiningRideId, accept: false as const };
+        this.bus.toUser(mate.customerId, 'along:split:reply', reply);
+        this.bus.toRide(mate.id, 'along:split:reply', reply);
+      }
+    }
+  }
+
+  /**
+   * Terminal Along ride: give the seat back (claimPoolSeat reads the stored
+   * counter, not the active-ride count listPools derives) and cancel joins
+   * still waiting on this rider's approval.
+   */
+  private async settleAlongSeat(ride: RideSession, priorStatus: RideStatus) {
+    const openStatuses = new Set<RideStatus>([
+      'searching',
+      'assigned',
+      'to_pickup',
+      'arrived',
+      'on_trip',
+    ]);
+    if (!ride.poolId) return;
+    if (!ride.along && ride.classId !== 'along') return;
+    if (!openStatuses.has(priorStatus)) return;
+    await this.store.releasePoolSeat(ride.poolId);
+    const pool = await this.store.getPool(ride.poolId);
+    for (const id of pool?.rideIds || []) {
+      if (id === ride.id) continue;
+      const join = await this.store.getRide(id).catch(() => null);
+      if (
+        !join ||
+        join.status !== 'searching' ||
+        !join.alongJoinPending ||
+        join.alongApprovals?.[ride.id]?.status !== 'pending'
+      ) {
+        continue;
+      }
+      await this.rejectAlongJoin(
+        join.id,
+        ride.id,
+        'Cabin rider left the Along — start a new search',
+      );
+    }
   }
 
   /** Cabin approved — offer this join to the pool driver (or nearby Along drivers). */
@@ -1709,6 +1809,12 @@ export class RidesService {
       );
     }
     next.driverId = driverId;
+    // Subscription drivers keep the whole fare; the plan replaced commission.
+    const plan = await this.subscriptions.me(driverId);
+    if (plan.active) {
+      next.commissionPercent = 0;
+      next.earnings = Math.round(next.grossFare > 0 ? next.grossFare : next.fare);
+    }
     next.driver = {
       id: driverId,
       name: opts?.driverName || user?.name || 'Driver',
@@ -1900,6 +2006,19 @@ export class RidesService {
 
     next.updatedAt = now;
     await this.store.upsertRide(next);
+    // Along: a terminal ride frees its seat and unblocks anyone waiting on it.
+    if (
+      status === 'cancelled' ||
+      status === 'timeout' ||
+      status === 'no_drivers' ||
+      status === 'completed'
+    ) {
+      try {
+        await this.settleAlongSeat(next, priorStatus);
+      } catch {
+        /* seat cleanup is best effort — the stage must still land */
+      }
+    }
     const stagePayload = {
       stage: status,
       id,
@@ -2101,7 +2220,7 @@ export class RidesService {
   }
 
   /** Trips beyond this distance require a driver bid the rider accepts. */
-  static readonly DRIVER_BID_KM = 25;
+  static readonly DRIVER_BID_KM = 20;
 
   requiresDriverBid(ride: { plannedKm?: number }) {
     return Number(ride.plannedKm) > RidesService.DRIVER_BID_KM;

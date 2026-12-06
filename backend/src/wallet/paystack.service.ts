@@ -33,7 +33,7 @@ export class PaystackService {
     const secret = this.secret();
     if (!secret) {
       throw new ServiceUnavailableException(
-        'Wallet funding is not configured. Set PAYSTACK_SECRET_KEY on the API.',
+        'Payments are not configured yet. Set PAYSTACK_SECRET_KEY on the API.',
       );
     }
     let response: Response;

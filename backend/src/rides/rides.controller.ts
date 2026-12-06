@@ -79,6 +79,11 @@ class CreateRideDto {
   @IsString()
   classId?: string;
 
+  /** Pickup is an airport terminal — adds the fixed airport fee. */
+  @IsOptional()
+  @IsBoolean()
+  airport?: boolean;
+
   @IsOptional()
   @IsString()
   promoCode?: string;

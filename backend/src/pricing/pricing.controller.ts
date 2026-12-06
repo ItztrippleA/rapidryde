@@ -45,7 +45,8 @@ export class PricingController {
   ops() {
     return {
       queueMode: this.jobs.modeLabel(),
-      formula: 'Fare = B + (D × Rd) + (T × Rt) + E',
+      formula:
+        'Standard fare = B + (D × Rd) + (T × Rt), then conditions (capped), minimum, rounded',
       sync: SYNC_ACTIONS,
       queued: QUEUED_ACTIONS,
     };

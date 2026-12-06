@@ -14,6 +14,7 @@ import { SchedulerModule } from './scheduler/scheduler.module';
 import { StorageModule } from './storage/storage.module';
 import { UsersModule } from './users/users.module';
 import { WaitlistModule } from './waitlist/waitlist.module';
+import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { SupportModule } from './support/support.module';
 import { PresenceModule } from './presence/presence.module';
 import { UploadsModule } from './uploads/uploads.module';
@@ -41,6 +42,7 @@ import { HealthController } from './health.controller';
     PresenceModule,
     UploadsModule,
     WalletModule,
+    SubscriptionsModule,
   ],
   controllers: [HealthController],
 })

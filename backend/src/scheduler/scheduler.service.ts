@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { JobsService } from '../queue/jobs.service';
 import { PgStore } from '../storage/pg-store';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 
 /**
  * Fires scheduled ride reminders and due reminder rows.
@@ -19,6 +20,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly store: PgStore,
     private readonly jobs: JobsService,
+    private readonly subscriptions: SubscriptionsService,
   ) {}
 
   onModuleInit() {
@@ -59,6 +61,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
   private async tick() {
     try {
+      // Close lapsed driver plans and queue their renewal reminders first, so a
+      // new reminder can go out on this same tick.
+      await this.subscriptions.tick();
       await this.ensureScheduledRideReminders();
       const due = await this.store.dueReminders(Date.now(), 40);
       for (const row of due) {
@@ -142,6 +147,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     if (kind.includes('15m')) return 'Trip in 15 minutes';
     if (kind.includes('5m')) return 'Trip starting soon';
     if (kind === 'pool_ready') return 'Your shared ride is filling up';
+    if (kind === 'sub_3d') return 'Your driver plan ends soon';
+    if (kind === 'sub_24h') return 'Driver plan ends tomorrow';
+    if (kind === 'sub_1h') return 'Driver plan ends in an hour';
+    if (kind === 'sub_expired') return 'Your driver plan has ended';
     if (kind === 'waiting_warning') return 'Free waiting almost over';
     if (kind === 'waiting_free_expired') return 'Free waiting has ended';
     return 'Rapyd Ryd reminder';
@@ -164,6 +173,22 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       return `Your scheduled trip ${rideId} is in 15 minutes. Be ready.`;
     if (kind.includes('5m'))
       return `Your trip ${rideId} starts in about 5 minutes.`;
+    if (kind.startsWith('sub_')) {
+      const planName =
+        typeof payload.planName === 'string' ? payload.planName : 'driver';
+      const expiresAt = Number(payload.expiresAt);
+      const when = Number.isFinite(expiresAt) && expiresAt > 0
+        ? new Date(expiresAt).toLocaleString('en-NG', {
+            timeZone: 'Africa/Lagos',
+            dateStyle: 'medium',
+            timeStyle: 'short',
+          })
+        : 'now';
+      if (kind === 'sub_expired') {
+        return `Your ${planName} plan ended ${when}. Renew to go back online.`;
+      }
+      return `Your ${planName} plan ends ${when}. Renew to keep receiving trips.`;
+    }
     if (kind === 'waiting_warning') {
       return `Your free waiting time is almost over. You have ${remaining} minutes remaining before additional waiting charges begin.`;
     }
