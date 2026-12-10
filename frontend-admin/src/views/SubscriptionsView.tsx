@@ -60,6 +60,13 @@ type DriverOption = {
   publicCode: string | null;
   city: string | null;
   status: string;
+  payMode?: string;
+};
+
+type CancelTarget = {
+  driverId: string;
+  driverName: string;
+  commission: boolean;
 };
 
 type Summary = {
@@ -85,6 +92,15 @@ type GrantDraft = {
   days: string;
   note: string;
   comp: boolean;
+};
+
+type Access = {
+  label: string;
+  note: string;
+  tone: "ok" | "hot" | "off";
+  live: boolean;
+  commission: boolean;
+  endsAt: number | null;
 };
 
 const statusTone = (status: string) =>
@@ -126,7 +142,7 @@ export function SubscriptionsView() {
   const [query, setQuery] = useState("");
   const [planDraft, setPlanDraft] = useState<Plan | null>(null);
   const [grant, setGrant] = useState<GrantDraft | null>(null);
-  const [cancelRow, setCancelRow] = useState<Row | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<CancelTarget | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -166,17 +182,75 @@ export function SubscriptionsView() {
     });
   }, [data?.subscriptions, query, statusFilter]);
 
-  function openGrant(row?: Row) {
-    const driverId = row?.driverId ?? data?.drivers[0]?.id ?? "";
-    const planId = row?.planId ?? data?.plans.find((plan) => plan.active)?.id ?? "p_pro";
+  function openGrant(pick?: {
+    driverId?: string;
+    planId?: string;
+    driverName?: string;
+  }) {
+    const driverId = pick?.driverId ?? data?.drivers[0]?.id ?? "";
+    const planId = pick?.planId ?? data?.plans.find((plan) => plan.active)?.id ?? "p_pro";
     const plan = data?.plans.find((item) => item.id === planId);
     setGrant({
       driverId,
       planId,
       days: String(plan?.days ?? 30),
-      note: row ? `Extend ${row.driverName}'s plan` : "",
+      note: pick?.driverName ? `Plan for ${pick.driverName}` : "",
       comp: false,
     });
+  }
+
+  // Newest row per driver, so the access list shows the live period or the
+  // last one that ran out.
+  const latestRowByDriver = useMemo(() => {
+    const map = new Map<string, Row>();
+    for (const row of data?.subscriptions ?? []) {
+      if (!map.has(row.driverId)) map.set(row.driverId, row);
+    }
+    return map;
+  }, [data?.subscriptions]);
+
+  function accessOf(driver: DriverOption): Access {
+    const row = latestRowByDriver.get(driver.id);
+    const planLive = row?.effectiveStatus === "active";
+    const commission = !planLive && driver.payMode === "commission";
+    if (planLive) {
+      return {
+        label: row!.planName,
+        note: `${row!.daysLeft} days left`,
+        tone: "ok",
+        live: true,
+        commission: false,
+        endsAt: row!.expiresAt,
+      };
+    }
+    if (commission) {
+      return {
+        label: "10% commission",
+        note: "No upfront payment",
+        tone: "ok",
+        live: true,
+        commission: true,
+        endsAt: null,
+      };
+    }
+    if (row) {
+      return {
+        label: statusLabel(row.effectiveStatus),
+        note: row.planName,
+        tone: row.effectiveStatus === "expired" ? "hot" : "off",
+        live: false,
+        commission: false,
+        endsAt: row.expiresAt,
+      };
+    }
+    return {
+      label: "No plan",
+      note: "Cannot go online",
+      tone: "off",
+      live: false,
+      commission: false,
+      endsAt: null,
+    };
   }
 
   async function saveGrant() {
@@ -236,19 +310,23 @@ export function SubscriptionsView() {
   }
 
   async function cancelPlan() {
-    if (!cancelRow) return;
+    if (!cancelTarget) return;
     setSaving(true);
     setError("");
     setMessage("");
     try {
       const { token } = await adminLogin();
-      await api(`/admin/subscriptions/${cancelRow.driverId}/cancel`, {
+      await api(`/admin/subscriptions/${cancelTarget.driverId}/cancel`, {
         method: "POST",
         token,
       });
-      const name = cancelRow.driverName;
-      setCancelRow(null);
-      setMessage(`${name} is off the plan and was taken offline.`);
+      const name = cancelTarget.driverName;
+      setCancelTarget(null);
+      setMessage(
+        cancelTarget.commission
+          ? `${name} is off 10% commission and was taken offline.`
+          : `${name} is off the plan and was taken offline.`,
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel that plan.");
@@ -349,6 +427,83 @@ export function SubscriptionsView() {
         </Table>
       </Box>
 
+      <Typography variant="h3" sx={{ mb: 0.5 }}>Driver access</Typography>
+      <Typography sx={{ color: "text.secondary", fontSize: 13, mb: 1 }}>
+        Every driver account. Assign a plan to put a driver on the road, or cancel
+        the plan or 10% commission access to take them off it.
+      </Typography>
+      <Box sx={{ overflow: "auto", border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "background.paper", mb: 3 }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>Driver</TableCell>
+              <TableCell>Account</TableCell>
+              <TableCell>Access</TableCell>
+              <TableCell>Ends</TableCell>
+              <TableCell />
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {(data?.drivers ?? []).length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={5}>
+                  {loading ? "Loading driver accounts…" : "No driver accounts yet."}
+                </TableCell>
+              </TableRow>
+            ) : null}
+            {(data?.drivers ?? []).map((driver) => {
+              const access = accessOf(driver);
+              return (
+                <TableRow key={driver.id} hover>
+                  <TableCell sx={{ fontWeight: 700 }}>
+                    {driver.name}
+                    <Box sx={{ color: "text.secondary", fontSize: 12, fontWeight: 400 }}>
+                      {driver.publicCode ? `${driver.publicCode} · ` : ""}
+                      {driver.phone}
+                    </Box>
+                  </TableCell>
+                  <TableCell>{titleCase(driver.status)}</TableCell>
+                  <TableCell>
+                    <Pill tone={access.tone}>{access.label}</Pill>
+                    <Box sx={{ color: "text.secondary", fontSize: 12 }}>{access.note}</Box>
+                  </TableCell>
+                  <TableCell sx={{ whiteSpace: "nowrap" }}>{day(access.endsAt)}</TableCell>
+                  <TableCell align="right" sx={{ display: edit ? "table-cell" : "none", whiteSpace: "nowrap" }}>
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        openGrant({
+                          driverId: driver.id,
+                          planId: latestRowByDriver.get(driver.id)?.planId,
+                          driverName: driver.name,
+                        })
+                      }
+                    >
+                      Assign plan
+                    </Button>
+                    {access.live ? (
+                      <Button
+                        size="small"
+                        color="error"
+                        onClick={() =>
+                          setCancelTarget({
+                            driverId: driver.id,
+                            driverName: driver.name,
+                            commission: access.commission,
+                          })
+                        }
+                      >
+                        Cancel
+                      </Button>
+                    ) : null}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Box>
+
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: { xs: "stretch", sm: "center" }, gap: 1.5, mb: 1, flexWrap: "wrap" }}>
         <Typography variant="h3">Driver periods</Typography>
         <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
@@ -421,9 +576,32 @@ export function SubscriptionsView() {
                   <Box sx={{ color: "text.secondary", fontSize: 12 }}>{methodLabel(row.paymentMethod)}</Box>
                 </TableCell>
                 <TableCell align="right" sx={{ display: edit ? "table-cell" : "none", whiteSpace: "nowrap" }}>
-                  <Button size="small" onClick={() => openGrant(row)}>Extend</Button>
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      openGrant({
+                        driverId: row.driverId,
+                        planId: row.planId,
+                        driverName: row.driverName,
+                      })
+                    }
+                  >
+                    Extend
+                  </Button>
                   {row.effectiveStatus === "active" ? (
-                    <Button size="small" color="error" onClick={() => setCancelRow(row)}>Cancel</Button>
+                    <Button
+                      size="small"
+                      color="error"
+                      onClick={() =>
+                        setCancelTarget({
+                          driverId: row.driverId,
+                          driverName: row.driverName,
+                          commission: false,
+                        })
+                      }
+                    >
+                      Cancel
+                    </Button>
                   ) : null}
                 </TableCell>
               </TableRow>
@@ -464,7 +642,7 @@ export function SubscriptionsView() {
 
       <Editor
         open={Boolean(grant)}
-        title="Extend or grant a plan"
+        title="Assign or extend a plan"
         onClose={() => setGrant(null)}
         onSave={() => void saveGrant()}
         saveLabel={saving ? "Saving…" : "Save plan"}
@@ -527,11 +705,11 @@ export function SubscriptionsView() {
       </Editor>
 
       <Confirm
-        open={Boolean(cancelRow)}
-        title="Cancel this driver's plan?"
-        body={`${cancelRow?.driverName ?? "This driver"} loses access now and is taken off dispatch unless they are on a live trip. Paid days are not refunded here.`}
-        confirmLabel="Cancel plan"
-        onClose={() => setCancelRow(null)}
+        open={Boolean(cancelTarget)}
+        title="Cancel this driver's access?"
+        body={`${cancelTarget?.driverName ?? "This driver"} loses access now and is taken off dispatch unless they are on a live trip. ${cancelTarget?.commission ? "The 10% commission mode stops at once." : "Paid days are not refunded here."}`}
+        confirmLabel="Cancel access"
+        onClose={() => setCancelTarget(null)}
         onConfirm={() => void cancelPlan()}
       />
     </Box>
