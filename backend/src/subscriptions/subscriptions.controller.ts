@@ -52,6 +52,20 @@ class GrantSubscriptionDto {
   comp?: boolean;
 }
 
+class UpdateCommissionDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  percent?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  driverId?: string;
+}
+
 class UpdatePlanDto {
   @IsOptional()
   @IsString()
@@ -163,5 +177,33 @@ export class SubscriptionsController {
   @Post('admin/subscriptions/:driverId/cancel')
   cancel(@Param('driverId') driverId: string) {
     return this.subscriptions.cancel(driverId);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Get('admin/subscriptions/commission')
+  getCommission() {
+    return this.subscriptions.globalCommissionPercent().then((percent) => ({ percent }));
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Put('admin/subscriptions/commission')
+  setCommission(@Body() body: UpdateCommissionDto) {
+    return this.subscriptions
+      .setGlobalCommissionPercent(body.percent ?? 0)
+      .then((percent) => ({ percent }));
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Put('admin/subscriptions/:driverId/commission')
+  setDriverCommission(
+    @Param('driverId') driverId: string,
+    @Body() body: UpdateCommissionDto,
+  ) {
+    return this.subscriptions
+      .setDriverCommissionPercent(driverId, body.percent ?? null)
+      .then((percent) => ({ percent }));
   }
 }

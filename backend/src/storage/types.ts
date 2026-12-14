@@ -50,6 +50,7 @@ export type StoredUser = {
   publicCode?: string;
   /** How a driver pays for access: paid plan or 10% per trip. */
   payMode?: 'none' | 'commission' | 'subscription';
+  commissionPercent?: number | null;
   status: 'active' | 'pending' | 'suspended' | 'closed' | 'under_review';
   createdAt: number;
   updatedAt?: number;

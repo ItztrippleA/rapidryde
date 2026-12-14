@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS users (
   lga TEXT,
   status TEXT NOT NULL DEFAULT 'active',
   pay_mode TEXT NOT NULL DEFAULT 'none',
+  commission_percent INTEGER,
   created_at BIGINT NOT NULL,
   updated_at BIGINT
 );
@@ -82,6 +83,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS identity JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS public_code TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_hash TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pay_mode TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS commission_percent INTEGER;
 CREATE UNIQUE INDEX IF NOT EXISTS users_public_code_uidx ON users (public_code) WHERE public_code IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_nin_hash_uidx ON users (nin_hash) WHERE nin_hash IS NOT NULL;
 
@@ -509,6 +511,10 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       ninHash: row.nin_hash || undefined,
       publicCode: row.public_code || undefined,
       payMode: (row.pay_mode as StoredUser['payMode']) || 'none',
+      commissionPercent:
+        row.commission_percent === null || row.commission_percent === undefined
+          ? null
+          : Number(row.commission_percent),
       status: row.status,
       createdAt: Number(row.created_at),
       updatedAt: row.updated_at ? Number(row.updated_at) : undefined,
@@ -844,6 +850,21 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       `UPDATE users SET pay_mode = $2, updated_at = $3
        WHERE id = $1 AND role = 'driver'`,
       [driverId, mode, Date.now()],
+    );
+    return Boolean(rowCount);
+  }
+
+  /** Per-driver commission override. Null clears the override. */
+  async setDriverCommissionPercent(
+    driverId: string,
+    percent: number | null,
+  ) {
+    const value =
+      percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
+    const { rowCount } = await this.pool.query(
+      `UPDATE users SET commission_percent = $2, updated_at = $3
+       WHERE id = $1 AND role = 'driver'`,
+      [driverId, value, Date.now()],
     );
     return Boolean(rowCount);
   }
@@ -2517,7 +2538,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
 
   async listDriverAccounts() {
     const { rows } = await this.pool.query(
-      `SELECT id, name, first_name, last_name, phone, public_code, city, status, pay_mode
+      `SELECT id, name, first_name, last_name, phone, public_code, city, status, pay_mode, commission_percent
        FROM users
        WHERE role = 'driver'
        ORDER BY created_at DESC
@@ -2534,6 +2555,10 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       city: (row.city as string) || null,
       status: (row.status as string) || 'active',
       payMode: (row.pay_mode as string) || 'none',
+      commissionPercent:
+        row.commission_percent === null || row.commission_percent === undefined
+          ? null
+          : Number(row.commission_percent),
     }));
   }
 

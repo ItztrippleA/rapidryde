@@ -32,7 +32,8 @@ import type {
 } from './subscription.types';
 
 const PAYMENT_PURPOSE = 'driver_subscription';
-const COMMISSION_ACCESS_PERCENT = 10;
+const DEFAULT_COMMISSION_PERCENT = 10;
+const COMMISSION_PERCENT_KEY = 'driver_commission_percent';
 
 type WebhookEvent = {
   event?: string;
@@ -120,10 +121,47 @@ export class SubscriptionsService {
       this.store.getLatestDriverSubscription(driverId),
       this.store.findUserById(driverId),
     ]);
+    const percent = await this.resolveCommissionPercent(user?.commissionPercent);
     return {
-      ...this.describe(record, plans, Date.now(), user?.payMode ?? 'none'),
+      ...this.describe(record, plans, Date.now(), user?.payMode ?? 'none', percent),
       plans,
     };
+  }
+
+  private async resolveCommissionPercent(override: number | null | undefined) {
+    if (typeof override === 'number' && Number.isFinite(override)) {
+      return Math.max(0, Math.min(100, Math.round(override)));
+    }
+    return this.globalCommissionPercent();
+  }
+
+  async globalCommissionPercent(): Promise<number> {
+    const raw = await this.store.getKv(COMMISSION_PERCENT_KEY);
+    const n = raw === null ? NaN : Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_COMMISSION_PERCENT;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
+  async setGlobalCommissionPercent(percent: number): Promise<number> {
+    const value = Math.max(0, Math.min(100, Math.round(percent)));
+    await this.store.setKv(COMMISSION_PERCENT_KEY, String(value));
+    return value;
+  }
+
+  async setDriverCommissionPercent(
+    driverId: string,
+    percent: number | null,
+  ): Promise<number | null> {
+    const user = await this.store.findUserById(driverId);
+    if (!user || user.role !== 'driver') {
+      throw new NotFoundException('Driver not found.');
+    }
+    const value =
+      percent === null
+        ? null
+        : Math.max(0, Math.min(100, Math.round(percent)));
+    await this.store.setDriverCommissionPercent(driverId, value);
+    return value;
   }
 
   private describe(
@@ -131,6 +169,7 @@ export class SubscriptionsService {
     plans: SubscriptionPlan[],
     now: number,
     payMode: DriverPayMode = 'none',
+    commissionPercent = DEFAULT_COMMISSION_PERCENT,
   ): SubscriptionSnapshot {
     const paidActive = Boolean(
       record && record.status === 'active' && record.expiresAt > now,
@@ -158,7 +197,7 @@ export class SubscriptionsService {
         expiresAt: null,
         daysLeft: 0,
         hoursLeft: 0,
-        commissionPercent: COMMISSION_ACCESS_PERCENT,
+        commissionPercent,
         payMode: 'commission',
         reminder: null,
         subscription: null,
@@ -464,11 +503,12 @@ export class SubscriptionsService {
   // --------------------------------------------------------------- admin
 
   async listForAdmin(opts: { status?: string; q?: string } = {}) {
-    const [all, plans, driversWithoutPlan, drivers] = await Promise.all([
+    const [all, plans, driversWithoutPlan, drivers, commissionPercent] = await Promise.all([
       this.store.listDriverSubscriptions({ limit: 500 }),
       this.plans(true),
       this.store.countDriversWithoutActiveSubscription(Date.now()),
       this.store.listDriverAccounts(),
+      this.globalCommissionPercent(),
     ]);
     const now = Date.now();
     const decorated = all.map((row) => ({
@@ -532,7 +572,7 @@ export class SubscriptionsService {
       })
       .slice(0, 250);
 
-    return { summary, plans, subscriptions, drivers };
+    return { summary, plans, subscriptions, drivers, commissionPercent };
   }
 
   async grant(
@@ -635,6 +675,18 @@ export class SubscriptionsService {
           expiresAt: row.expiresAt,
         },
       });
+    }
+
+    // Backfill: every approved driver gets pay-as-you-go access by default, so
+    // a freshly approved driver can go online without picking a plan first.
+    const accounts = await this.store.listDriverAccounts();
+    for (const account of accounts) {
+      if (account.status !== 'active' || account.payMode !== 'none') continue;
+      try {
+        await this.chooseCommission(account.id);
+      } catch {
+        // Driver already holds a live paid plan or is not eligible; skip.
+      }
     }
 
     // Drivers who were already online before this system shipped, or whose

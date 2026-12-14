@@ -823,6 +823,13 @@ export class DriversService {
       status: decision === 'approve' ? 'active' : 'under_review',
       identity,
     });
+    if (decision === 'approve') {
+      try {
+        await this.subscriptions.chooseCommission(driverId);
+      } catch {
+        // Driver may already hold a live paid plan; leave access as it is.
+      }
+    }
     return this.summarizeApplication(next, {
       ...user,
       status: decision === 'approve' ? 'active' : 'under_review',
