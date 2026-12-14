@@ -61,6 +61,7 @@ type DriverOption = {
   city: string | null;
   status: string;
   payMode?: string;
+  commissionPercent?: number | null;
 };
 
 type CancelTarget = {
@@ -84,6 +85,7 @@ type Payload = {
   plans: Plan[];
   subscriptions: Row[];
   drivers: DriverOption[];
+  commissionPercent: number;
 };
 
 type GrantDraft = {
@@ -143,6 +145,12 @@ export function SubscriptionsView() {
   const [planDraft, setPlanDraft] = useState<Plan | null>(null);
   const [grant, setGrant] = useState<GrantDraft | null>(null);
   const [cancelTarget, setCancelTarget] = useState<CancelTarget | null>(null);
+  const [commissionDraft, setCommissionDraft] = useState<string>("");
+  const [commissionTarget, setCommissionTarget] = useState<{
+    driverId: string;
+    driverName: string;
+    value: string;
+  } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -166,6 +174,12 @@ export function SubscriptionsView() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (data?.commissionPercent !== undefined) {
+      setCommissionDraft(String(data.commissionPercent));
+    }
+  }, [data?.commissionPercent]);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -213,6 +227,8 @@ export function SubscriptionsView() {
     const row = latestRowByDriver.get(driver.id);
     const planLive = row?.effectiveStatus === "active";
     const commission = !planLive && driver.payMode === "commission";
+    const commissionPct =
+      driver.commissionPercent ?? data?.commissionPercent ?? 10;
     if (planLive) {
       return {
         label: row!.planName,
@@ -225,7 +241,7 @@ export function SubscriptionsView() {
     }
     if (commission) {
       return {
-        label: "10% commission",
+        label: `${commissionPct}% commission`,
         note: "No upfront payment",
         tone: "ok",
         live: true,
@@ -324,12 +340,70 @@ export function SubscriptionsView() {
       setCancelTarget(null);
       setMessage(
         cancelTarget.commission
-          ? `${name} is off 10% commission and was taken offline.`
+          ? `${name} is off commission access and was taken offline.`
           : `${name} is off the plan and was taken offline.`,
       );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel that plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveGlobalCommission() {
+    const percent = Number(commissionDraft);
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      setError("Commission must be between 0 and 100.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const { token } = await adminLogin();
+      await api(`/admin/subscriptions/commission`, {
+        method: "PUT",
+        token,
+        body: JSON.stringify({ percent }),
+      });
+      setMessage(`Commission set to ${percent}% for all pay-as-you-go drivers.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not set the commission.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveDriverCommission() {
+    if (!commissionTarget) return;
+    const raw = commissionTarget.value.trim();
+    const useGlobal = raw === "";
+    const percent = useGlobal ? null : Number(raw);
+    if (!useGlobal && (!Number.isFinite(percent) || (percent as number) < 0 || (percent as number) > 100)) {
+      setError("Commission must be between 0 and 100, or empty to use the global rate.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const { token } = await adminLogin();
+      await api(`/admin/subscriptions/${commissionTarget.driverId}/commission`, {
+        method: "PUT",
+        token,
+        body: JSON.stringify(percent === null ? {} : { percent }),
+      });
+      setMessage(
+        percent === null
+          ? `${commissionTarget.driverName} now uses the global commission rate.`
+          : `${commissionTarget.driverName} commission set to ${percent}%.`,
+      );
+      setCommissionTarget(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not set that commission.");
     } finally {
       setSaving(false);
     }
@@ -376,11 +450,30 @@ export function SubscriptionsView() {
         <Stat
           label="Active drivers"
           value={summary?.active ?? "—"}
-          note={`${summary?.commission ?? 0} on 10% commission · ${summary?.driversWithoutPlan ?? 0} without access`}
+          note={`${summary?.commission ?? 0} on commission · ${summary?.driversWithoutPlan ?? 0} without access`}
         />
         <Stat label="Expiring in 7 days" value={summary?.expiringSoon ?? "—"} note="Reminder already queued" />
         <Stat label="Lapsed" value={summary?.expired ?? "—"} note="Off the board until renewed" />
         <Stat label="Collected (30 days)" value={summary ? naira(summary.collected30d) : "—"} note="Verified Paystack charges" />
+      </Box>
+
+      <Typography variant="h3" sx={{ mb: 1 }}>Commission</Typography>
+      <Box sx={{ display: "flex", gap: 1.5, alignItems: "center", flexWrap: "wrap", mb: 3, p: 2, border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "background.paper" }}>
+        <TextField
+          size="small"
+          type="number"
+          label="Global commission (%)"
+          value={commissionDraft}
+          onChange={(event) => setCommissionDraft(event.target.value)}
+          sx={{ width: 180 }}
+          helperText="Used for every pay-as-you-go driver without a personal rate."
+        />
+        <Button variant="contained" onClick={() => void saveGlobalCommission()} disabled={saving}>
+          Save global rate
+        </Button>
+        <Typography sx={{ color: "text.secondary", fontSize: 12 }}>
+          Per-driver overrides are set from the Driver access table below.
+        </Typography>
       </Box>
 
       <Typography variant="h3" sx={{ mb: 1 }}>Plan card</Typography>
@@ -480,6 +573,22 @@ export function SubscriptionsView() {
                       }
                     >
                       Assign plan
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        setCommissionTarget({
+                          driverId: driver.id,
+                          driverName: driver.name,
+                          value:
+                            driver.commissionPercent === null ||
+                            driver.commissionPercent === undefined
+                              ? ""
+                              : String(driver.commissionPercent),
+                        })
+                      }
+                    >
+                      Commission %
                     </Button>
                     {access.live ? (
                       <Button
@@ -700,6 +809,32 @@ export function SubscriptionsView() {
               </Box>
               <Switch checked={grant.comp} onChange={(event) => setGrant({ ...grant, comp: event.target.checked })} />
             </Box>
+          </>
+        ) : null}
+      </Editor>
+
+      <Editor
+        open={Boolean(commissionTarget)}
+        title="Set this driver's commission"
+        onClose={() => setCommissionTarget(null)}
+        onSave={() => void saveDriverCommission()}
+        saveLabel={saving ? "Saving…" : "Save rate"}
+      >
+        {commissionTarget ? (
+          <>
+            <Typography sx={{ color: "text.secondary", fontSize: 13 }}>
+              {commissionTarget.driverName}. Leave empty to use the global rate
+              ({data?.commissionPercent ?? 10}%).
+            </Typography>
+            <TextField
+              label="Commission (%)"
+              type="number"
+              value={commissionTarget.value}
+              onChange={(event) =>
+                setCommissionTarget({ ...commissionTarget, value: event.target.value })
+              }
+              helperText="0 to 100. Empty means use the global rate."
+            />
           </>
         ) : null}
       </Editor>
