@@ -26,13 +26,14 @@ export class KycService {
   ) {}
 
   /**
-   * NIN check. Default is manual review: store the masked NIN + uploaded-photo
-   * flag and leave the account pending. With KYC_AUTO_VERIFY=true, verify via
-   * Dojah with uniqueness:
+   * NIN check via Dojah lookup with NIN uniqueness:
    * - same NIN cannot verify on two accounts
-   * - same face cannot enroll on two accounts (when selfie is provided)
    *
-   * In development, selfie is optional — NIN lookup alone is enough.
+   * Face match is hidden for now. If a selfie is sent, the old NIN + face
+   * path still runs. Without a selfie, a successful NIN lookup approves.
+   *
+   * Manual review is only used when KYC_AUTO_VERIFY=false or Dojah keys are
+   * missing.
    */
   async verifyNin(
     userId: string,
@@ -52,10 +53,9 @@ export class KycService {
     const user = await this.store.findUserById(userId);
     if (!user) throw new NotFoundException('User not found');
 
-    // Temporary manual-review path: collect the NIN + uploaded NIN photo and
-    // leave the account pending. Dojah face search/enrolment is off because
-    // 1:N matches were rejecting distinct faces on production. Set
-    // KYC_AUTO_VERIFY=true to restore the automated Dojah path.
+    // Fallback manual-review path: collect the NIN + uploaded NIN photo and
+    // leave the account pending. Used only when Dojah is off (KYC_AUTO_VERIFY=false)
+    // or the Dojah keys are not configured.
     if (!this.autoVerifyEnabled()) {
       return this.recordForReview(user, {
         nin,
@@ -65,10 +65,6 @@ export class KycService {
     }
 
     const selfie = input.selfieImage?.trim() || '';
-    const allowWithoutSelfie = this.allowNinWithoutSelfie();
-    if (!selfie && !allowWithoutSelfie) {
-      throw new BadRequestException('Take a clear selfie to continue.');
-    }
 
     const ninHash = hashNin(nin, this.ninPepper());
     const sandboxNin = this.isDevSandboxNin(nin);
@@ -123,10 +119,18 @@ export class KycService {
       })}`,
     );
 
-    const approved = result.selfie.match === true;
+    // With no selfie, Dojah must return the NIN holder details to approve.
+    const hasDojahDetails = Boolean(
+      result.firstName.trim() ||
+        result.lastName.trim() ||
+        result.birthdate.trim(),
+    );
+    const approved = selfie ? result.selfie.match === true : hasDojahDetails;
     const failureReason = approved
       ? ''
-      : `Face did not match the NIN photo (score ${Math.round(result.selfie.confidence)}). Retake in even light, face the camera, no glasses if possible.`;
+      : selfie
+        ? `Face did not match the NIN photo (score ${Math.round(result.selfie.confidence)}). Retake in even light, face the camera, no glasses if possible.`
+        : 'Dojah could not identify your details for this NIN. Check the number and try again.';
 
     let faceId = user.identity?.faceId || '';
     if (approved) {
@@ -163,8 +167,8 @@ export class KycService {
       status: approved ? 'approved' : 'rejected',
       failureReason,
       consented: true,
-      matchConfidence: result.selfie.confidence,
-      provider: selfie ? 'dojah' : 'dojah-dev-nin-only',
+      matchConfidence: selfie ? result.selfie.confidence : undefined,
+      provider: 'dojah',
       faceId: faceId || undefined,
       verifiedAt: Date.now(),
       updatedAt: Date.now(),
@@ -200,7 +204,7 @@ export class KycService {
         status: approved ? 'approved' : 'rejected',
         failureReason,
         consented: true,
-        matchConfidence: result.selfie.confidence,
+        matchConfidence: selfie ? result.selfie.confidence : undefined,
         provider: identity.provider,
         faceId: identity.faceId,
         verifiedAt: identity.verifiedAt,
@@ -210,20 +214,21 @@ export class KycService {
     const payload = {
       status: identity.status,
       masked: identity.maskedNin,
-      match: result.selfie.match,
-      confidence: result.selfie.confidence,
+      match: selfie ? result.selfie.match : approved,
+      confidence: selfie ? result.selfie.confidence : undefined,
       failureReason: failureReason || undefined,
       firstName: result.firstName || undefined,
       lastName: result.lastName || undefined,
-      selfieRequired: !allowWithoutSelfie,
+      selfieRequired: false,
     };
     this.log.log(`[kyc/nin] client response=${JSON.stringify(payload)}`);
     return payload;
   }
 
-  /** Automated NIN + face checks are opt-in until the Dojah collisions are fixed. */
+  /** Automated NIN + face checks are on by default when Dojah is configured. */
   private autoVerifyEnabled() {
-    return this.config.get<string>('KYC_AUTO_VERIFY') === 'true';
+    if (this.config.get<string>('KYC_AUTO_VERIFY') === 'false') return false;
+    return this.dojah.configured();
   }
 
   /** Store the submission as pending and let the desk verify it by hand. */
@@ -275,13 +280,6 @@ export class KycService {
       selfieRequired: false,
       provider: 'manual',
     };
-  }
-
-  /** Dev / explicit opt-out: NIN alone is enough. Production requires selfie. */
-  private allowNinWithoutSelfie() {
-    if (this.config.get<string>('DOJAH_REQUIRE_SELFIE') === 'true') return false;
-    if (this.config.get<string>('DOJAH_REQUIRE_SELFIE') === 'false') return true;
-    return this.config.get<string>('NODE_ENV') !== 'production';
   }
 
   /** Dojah sandbox test NIN — reusable while not in production. */

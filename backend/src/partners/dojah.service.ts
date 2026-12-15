@@ -57,7 +57,7 @@ export class DojahService {
   }
 
   /**
-   * Basic NIN lookup (no selfie). Useful in development when face capture is skipped.
+   * Basic NIN lookup (no selfie). Returns the holder details from Dojah.
    * GET /api/v1/kyc/nin?nin=
    */
   async lookupNin(ninRaw: string): Promise<DojahNinVerifyResult> {
@@ -79,7 +79,8 @@ export class DojahService {
       middleName: String(entity.middlename || entity.middle_name || ''),
       gender: String(entity.gender || ''),
       birthdate: String(entity.birthdate || entity.date_of_birth || ''),
-      selfie: { match: true, confidence: 100 },
+      // No selfie was sent, so there is no face match score.
+      selfie: { match: false, confidence: 0 },
       raw: entity,
     };
   }
