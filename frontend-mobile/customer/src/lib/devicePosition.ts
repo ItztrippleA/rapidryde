@@ -49,6 +49,23 @@ async function tryCurrent(accuracy: Location.LocationAccuracy, timeoutMs: number
   ]).catch(() => null);
 }
 
+function better(
+  a: Location.LocationObject | null,
+  b: Location.LocationObject | null,
+) {
+  if (!a) return b;
+  if (!b) return a;
+  return (a.coords.accuracy ?? Infinity) <= (b.coords.accuracy ?? Infinity) ? a : b;
+}
+
+export type DevicePositionOptions = {
+  /**
+   * An explicit "use my position" tap: demand a fresh, high-accuracy fix and
+   * refuse stale cached pins, which otherwise land the rider in the wrong place.
+   */
+  precise?: boolean;
+};
+
 /**
  * Foreground GPS with timeouts, last-known, store, and emulator fallbacks.
  * Lat/lng come straight from Expo Location coords — no geocode step here.
@@ -57,8 +74,10 @@ async function tryCurrent(accuracy: Location.LocationAccuracy, timeoutMs: number
 export async function readDevicePosition(
   timeoutMs = 6_000,
   fallback?: Pin | null,
+  options?: DevicePositionOptions,
 ): Promise<DevicePositionResult> {
   const simulator = onSimulator();
+  const precise = options?.precise === true;
 
   try {
     const permission = await Location.requestForegroundPermissionsAsync();
@@ -74,10 +93,16 @@ export async function readDevicePosition(
       return { ok: false, reason: "unavailable" };
     }
 
-    // Lowest first — emulator / weak GPS often never satisfies Balanced.
-    const current =
-      (await tryCurrent(Location.Accuracy.Lowest, Math.min(timeoutMs, 4_000))) ||
-      (await tryCurrent(Location.Accuracy.Balanced, timeoutMs));
+    // A manual locate wants the best fix available: High first, then Balanced
+    // and keep whichever is more accurate. Background mount seeding stays on
+    // the cheap Lowest → Balanced path so a cold start never waits long.
+    const current = precise
+      ? better(
+          await tryCurrent(Location.Accuracy.High, Math.min(timeoutMs, 6_000)),
+          await tryCurrent(Location.Accuracy.Balanced, Math.min(timeoutMs, 4_000)),
+        )
+      : (await tryCurrent(Location.Accuracy.Lowest, Math.min(timeoutMs, 2_500))) ||
+        (await tryCurrent(Location.Accuracy.Balanced, Math.min(timeoutMs, 4_000)));
 
     if (current?.coords) {
       return fromCoords(
@@ -91,7 +116,9 @@ export async function readDevicePosition(
     }
 
     const last = await Location.getLastKnownPositionAsync().catch(() => null);
-    if (last?.coords) {
+    // A cached fix older than two minutes is not "my position" any more.
+    const lastFresh = last?.coords && Date.now() - (last.timestamp ?? 0) < 120_000;
+    if (last?.coords && (!precise || lastFresh)) {
       return fromCoords(
         {
           latitude: last.coords.latitude,
@@ -100,6 +127,12 @@ export async function readDevicePosition(
         },
         "last",
       );
+    }
+
+    // Never satisfy an explicit locate with the store pin or the Abuja fallback
+    // on a real device — that is exactly how the pin lands somewhere else.
+    if (precise && !simulator) {
+      return { ok: false, reason: "unavailable" };
     }
 
     if (fallback && Number.isFinite(fallback.latitude) && Number.isFinite(fallback.longitude)) {

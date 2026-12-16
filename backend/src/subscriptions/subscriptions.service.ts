@@ -11,6 +11,7 @@ import type { PaymentRecord } from '../wallet/wallet.types';
 import { PaystackService } from '../wallet/paystack.service';
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
+  SUBSCRIPTION_PLANS_HIDDEN_KEY,
   SUBSCRIPTION_PLANS_KEY,
   normalizeSubscriptionPlans,
 } from './subscription.plans';
@@ -73,13 +74,21 @@ export class SubscriptionsService {
       } catch {
         parsed = null;
       }
-    } else {
+    }
+    let plans = normalizeSubscriptionPlans(parsed);
+    // One-time hide of all plans on databases that already store active plans.
+    // Admins can turn plans back on in the desk afterwards.
+    const hiddenFlag = await this.store.getKv(SUBSCRIPTION_PLANS_HIDDEN_KEY);
+    if (!hiddenFlag) {
+      plans = plans.map((plan) => ({ ...plan, active: false }));
+      await this.store.setKv(SUBSCRIPTION_PLANS_KEY, JSON.stringify(plans));
+      await this.store.setKv(SUBSCRIPTION_PLANS_HIDDEN_KEY, '1');
+    } else if (!raw) {
       await this.store.setKv(
         SUBSCRIPTION_PLANS_KEY,
         JSON.stringify(DEFAULT_SUBSCRIPTION_PLANS),
       );
     }
-    const plans = normalizeSubscriptionPlans(parsed);
     return includeInactive ? plans : plans.filter((plan) => plan.active);
   }
 

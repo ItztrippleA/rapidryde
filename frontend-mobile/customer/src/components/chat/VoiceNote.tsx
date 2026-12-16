@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
   RecordingPresets,
@@ -12,6 +12,7 @@ import {
 } from "expo-audio";
 import { EncodingType, File, Paths } from "expo-file-system";
 import { usePalette } from "../../theme/Theme";
+import { Text } from "../ui/Typography";
 
 export type VoiceNotePayload = {
   /** Wire payload (data URL) for socket/API. */

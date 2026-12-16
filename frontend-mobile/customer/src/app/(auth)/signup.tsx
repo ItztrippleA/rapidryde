@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Text } from "react-native";
+
 import { router } from "expo-router";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -7,10 +7,12 @@ import { z } from "zod";
 import { Screen } from "../../components/ui/Screen";
 import { Field } from "../../components/ui/Field";
 import { Button } from "../../components/ui/Button";
+import { GoogleSignInButton } from "../../components/auth/GoogleSignInButton";
 import { usePalette } from "../../theme/Theme";
 import { formatNigerian, normalizeNigerian } from "../../lib/phone";
 import { api, ApiError, hasApi } from "../../lib/api";
 import { authDraft } from "../../lib/authDraft";
+import { Text } from "../../components/ui/Typography";
 
 const schema = z.object({
   firstName: z.string().trim().min(1, "Enter your first name."),
@@ -77,10 +79,22 @@ export default function Signup() {
   }
 
   return (
-    <Screen footer={<Button label="Send code" onPress={handleSubmit(next)} loading={loading} />}>
+    <Screen
+      footer={
+        <>
+          {hasApi() ? (
+            <>
+              <GoogleSignInButton label="Sign up with Google" onError={setFormError} />
+              <Text style={{ color: palette.muted, textAlign: "center", fontSize: 13 }}>or</Text>
+            </>
+          ) : null}
+          <Button label="Send code" onPress={handleSubmit(next)} loading={loading} />
+        </>
+      }
+    >
       <Text style={{ color: palette.ink, fontSize: 32, fontWeight: "700" }}>Create your account</Text>
       <Text style={{ color: palette.muted, lineHeight: 22 }}>
-        We text a 6-digit code to this number.
+        Use Google, or we text a 6-digit code to this number.
       </Text>
       <Controller control={control} name="firstName" render={({ field, fieldState }) => <Field label="First name" value={field.value} onChangeText={field.onChange} error={fieldState.error?.message} autoCapitalize="words" />} />
       <Controller control={control} name="lastName" render={({ field, fieldState }) => <Field label="Last name" value={field.value} onChangeText={field.onChange} error={fieldState.error?.message} autoCapitalize="words" />} />

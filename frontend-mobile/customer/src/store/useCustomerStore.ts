@@ -6,11 +6,26 @@ import { uid } from "../lib/format";
 import { clampFare, classById, type ClassId } from "../lib/fare";
 import type { Pin } from "../lib/geo";
 import { api, hasApi } from "../lib/api";
-import { customerDummy } from "../lib/dummy";
 import { resolveCustomerCode } from "../lib/publicCode";
+import { SKIP_NIN_VERIFICATION } from "../lib/flags";
 
 /** Prevent overlapping /support/me polls from stacking network errors. */
 let supportSyncInFlight = false;
+
+const WALLET_LABELS: Record<string, string> = {
+  topup: "Added to wallet",
+  ride_charge: "Trip payment",
+  driver_earning: "Trip earnings",
+  commission: "Commission",
+  promo_subsidy: "Promo",
+  refund: "Refund",
+  payout: "Payout",
+  adjustment: "Adjustment",
+};
+
+function walletLabel(kind: string) {
+  return WALLET_LABELS[kind] || "Wallet activity";
+}
 
 export type PaymentMethod = "cash" | "wallet" | "card";
 export type TripStage =
@@ -37,6 +52,8 @@ export type DriverCard = {
   sample: boolean;
   latitude: number;
   longitude: number;
+  /** Compass degrees when the ride service streams location. */
+  heading?: number | null;
   /** Profile photo URL from the ride service. Empty until one is sent. */
   photo?: string;
   /** Driver phone from the ride service. Empty until one is sent. */
@@ -75,8 +92,12 @@ export type CustomerTrip = {
   along?: boolean;
   /** Open Along car the rider joined, if any. */
   poolId?: string;
+  /** Passenger seat in the Along cabin (0–2). */
+  seatIndex?: number;
   seatsTaken?: number;
   seatsTotal?: number;
+  /** True while another Along rider must approve before drivers see this join. */
+  alongJoinPending?: boolean;
 };
 
 export type Notice = {
@@ -145,7 +166,7 @@ type CustomerState = {
   /** Public account id, e.g. RR-2342 */
   publicCode: string;
   profile: Profile;
-  /** Dojah NIN + face verification (signup). */
+  /** NIN verification (signup), queued for manual review until approved. */
   identity: CustomerIdentity;
   wallet: number;
   pending: number;
@@ -161,10 +182,15 @@ type CustomerState = {
   notices: Notice[];
   support: ChatLine[];
   coords: Pin | null;
+  /** Opt in to Along shared seats (cheaper shared path with other riders). */
+  alongEnabled: boolean;
   push: "off" | "local" | "onesignal";
   analytics: "off" | "posthog";
   confirming: boolean;
+  /** Google (or incomplete) accounts still missing phone / names. */
+  needsProfile: boolean;
   setHydrated: (value: boolean) => void;
+  setNeedsProfile: (value: boolean) => void;
   setOnboarded: () => void;
   replayOnboarding: () => void;
   setMode: (mode: "light" | "dark") => void;
@@ -199,6 +225,7 @@ type CustomerState = {
   addStop: (place: Place) => boolean;
   removeStop: (id: string) => void;
   moveStop: (id: string, direction: -1 | 1) => void;
+  setAlongEnabled: (on: boolean) => void;
   setClass: (classId: ClassId, quote: number) => void;
   setPool: (poolId: string, fare?: number, quote?: number) => void;
   setSeat: (seatIndex: number) => void;
@@ -212,6 +239,7 @@ type CustomerState = {
   patchTrip: (patch: Partial<CustomerTrip>) => void;
   finishTrip: (
     stage: "completed" | "cancelled" | "timeout" | "no_drivers",
+    patch?: Partial<CustomerTrip>,
   ) => void;
   saveReview: (id: string, rating: number, review: string) => void;
   saveScheduled: (trip: CustomerTrip) => void;
@@ -221,7 +249,8 @@ type CustomerState = {
   markNotices: () => void;
   sendSupport: (text: string) => void;
   syncSupport: () => void;
-  applyWallet: (balance: number, row?: Ledger) => void;
+  /** Pull the server balance and ledger. Keeps the cache when the API is off. */
+  hydrateWallet: () => Promise<void>;
 };
 
 const emptyBooking = (): Booking => ({
@@ -324,6 +353,47 @@ const emptyIdentity = (): CustomerIdentity => ({
   consented: false,
 });
 
+const CUSTOMER_WELCOME: ChatLine = {
+  id: "welcome",
+  from: "desk",
+  text: "Rapyd Ryd support. Documents, trips, and wallet questions land here.",
+  at: Date.now(),
+};
+
+/** Wipe in-memory + persisted rider data (sign-out / delete account). */
+function wipeCustomerLocal(set: (partial: Partial<CustomerState>) => void) {
+  set({
+    hasSession: false,
+    onboarded: false,
+    mode: "light",
+    phone: "",
+    publicCode: "",
+    profile: emptyProfile(),
+    identity: emptyIdentity(),
+    wallet: 0,
+    pending: 0,
+    ledger: [],
+    home: null,
+    work: null,
+    saved: [],
+    recent: [],
+    booking: emptyBooking(),
+    trip: null,
+    trips: [],
+    scheduled: [],
+    notices: [],
+    support: [{ ...CUSTOMER_WELCOME, at: Date.now() }],
+    confirming: false,
+    coords: null,
+    alongEnabled: false,
+    push: "off",
+    analytics: "off",
+    needsProfile: false,
+  });
+  void AsyncStorage.removeItem("rapyd-rider").catch(() => undefined);
+  void Promise.resolve(useCustomerStore.persist.clearStorage?.()).catch(() => undefined);
+}
+
 export const useCustomerStore = create<CustomerState>()(
   persist(
     (set, get) => ({
@@ -347,19 +417,15 @@ export const useCustomerStore = create<CustomerState>()(
       trips: [],
       scheduled: [],
       notices: [],
-      support: [
-        {
-          id: "welcome",
-          from: "desk",
-          text: "Rapyd Ryd support. Documents, trips, and wallet questions land here.",
-          at: Date.now(),
-        },
-      ],
+      support: [{ ...CUSTOMER_WELCOME }],
       coords: null,
+      alongEnabled: false,
       push: "off",
       analytics: "off",
       confirming: false,
+      needsProfile: false,
       setHydrated: (hydrated) => set({ hydrated }),
+      setNeedsProfile: (needsProfile) => set({ needsProfile }),
       setOnboarded: () => set({ onboarded: true }),
       replayOnboarding: () => set({ onboarded: false }),
       setMode: (mode) => set({ mode }),
@@ -367,6 +433,19 @@ export const useCustomerStore = create<CustomerState>()(
       setShell: (patch) => set(patch),
       setCoords: (coords) => set({ coords }),
       completeAuth: (phone, profile, options) => {
+        // Only the NIN skip flag fakes an approved identity. Incomplete accounts
+        // may still enter home, but they keep a real missing/pending status.
+        const identitySkip = SKIP_NIN_VERIFICATION
+          ? {
+              maskedNin: "*******skip",
+              selfieUri: "",
+              slipUri: "",
+              status: "approved" as const,
+              failureReason: "",
+              consented: true,
+              matchConfidence: 100,
+            }
+          : undefined;
         set({
           phone,
           publicCode: resolveCustomerCode(
@@ -374,88 +453,23 @@ export const useCustomerStore = create<CustomerState>()(
             phone,
           ),
           hasSession: true,
+          // Always clear the onboarding gate on sign-in so index does not
+          // bounce incomplete accounts back to the carousel.
+          onboarded: true,
           profile: { ...get().profile, ...profile },
+          ...(identitySkip ? { identity: identitySkip } : {}),
         });
-        // Fresh session: default pickup to GPS; rider can change it later.
-        void import("../lib/seedPickup").then(({ seedPickupFromGps }) =>
-          seedPickupFromGps({ force: true }),
-        );
+        // Do not request GPS here — a permission prompt during auth→home
+        // navigation can leave a blank screen on Android. Home seeds pickup.
       },
       setPublicCode: (publicCode) =>
         set({ publicCode: resolveCustomerCode(publicCode, get().phone) }),
       saveIdentity: (identity) => set({ identity }),
       signOut: () => {
-        const mode = get().mode;
-        const onboarded = get().onboarded;
-        set({
-          hasSession: false,
-          onboarded,
-          mode,
-          phone: "",
-          publicCode: "",
-          profile: emptyProfile(),
-          identity: emptyIdentity(),
-          wallet: 0,
-          pending: 0,
-          ledger: [],
-          home: null,
-          work: null,
-          saved: [],
-          recent: [],
-          booking: emptyBooking(),
-          trip: null,
-          trips: [],
-          scheduled: [],
-          notices: [],
-          support: [
-            {
-              id: "welcome",
-              from: "desk",
-              text: "Rapyd Ryd support. Documents, trips, and wallet questions land here.",
-              at: Date.now(),
-            },
-          ],
-          confirming: false,
-          coords: null,
-        });
-        void Promise.resolve(useCustomerStore.persist.clearStorage?.()).catch(
-          () => undefined,
-        );
+        wipeCustomerLocal(set);
       },
       deleteLocal: () => {
-        set({
-          hasSession: false,
-          onboarded: false,
-          phone: "",
-          publicCode: "",
-          profile: emptyProfile(),
-          identity: emptyIdentity(),
-          wallet: 0,
-          pending: 0,
-          ledger: [],
-          home: null,
-          work: null,
-          saved: [],
-          recent: [],
-          booking: emptyBooking(),
-          trip: null,
-          trips: [],
-          scheduled: [],
-          notices: [],
-          support: [
-            {
-              id: "welcome",
-              from: "desk",
-              text: "Rapyd Ryd support. Documents, trips, and wallet questions land here.",
-              at: Date.now(),
-            },
-          ],
-          confirming: false,
-          coords: null,
-        });
-        void Promise.resolve(useCustomerStore.persist.clearStorage?.()).catch(
-          () => undefined,
-        );
+        wipeCustomerLocal(set);
       },
       saveProfile: (profile) =>
         set({ profile: { ...get().profile, ...profile } }),
@@ -588,7 +602,30 @@ export const useCustomerStore = create<CustomerState>()(
         stops.splice(next, 0, row);
         set({ booking: { ...booking, stops } });
       },
+      setAlongEnabled: (alongEnabled) => {
+        set({ alongEnabled: Boolean(alongEnabled) });
+        if (hasApi()) {
+          void api("/users/me/ride-prefs", {
+            method: "PUT",
+            body: JSON.stringify({ alongEnabled: Boolean(alongEnabled) }),
+          }).catch(() => undefined);
+        }
+        if (!alongEnabled) {
+          const booking = normalizeBooking(get().booking);
+          if (booking.classId === "along") {
+            set({
+              booking: {
+                ...booking,
+                classId: "ryde",
+                poolId: "",
+                seatIndex: -1,
+              },
+            });
+          }
+        }
+      },
       setClass: (classId, quote) => {
+        if (classId === "along" && !get().alongEnabled) return;
         const fare = clampFare(quote, quote);
         const booking = normalizeBooking(get().booking);
         set({
@@ -638,16 +675,31 @@ export const useCustomerStore = create<CustomerState>()(
         set({ booking: { ...normalizeBooking(get().booking), scheduledAt } }),
       beginConfirm: () => set({ confirming: true }),
       endConfirm: () => set({ confirming: false }),
-      openTrip: (trip) => set({ trip, confirming: false }),
+      openTrip: (trip) => {
+        const current = get().trip;
+        // One live trip only — ignore a second booking while one is open.
+        if (
+          current &&
+          current.id !== trip.id &&
+          current.stage !== "completed" &&
+          current.stage !== "cancelled" &&
+          current.stage !== "timeout" &&
+          current.stage !== "no_drivers" &&
+          current.stage !== "scheduled"
+        ) {
+          return;
+        }
+        set({ trip, confirming: false });
+      },
       patchTrip: (patch) => {
         const trip = get().trip;
         if (!trip) return;
         set({ trip: { ...trip, ...patch } });
       },
-      finishTrip: (stage) => {
+      finishTrip: (stage, patch) => {
         const trip = get().trip;
         if (!trip) return;
-        const closed = { ...trip, stage, endedAt: Date.now() };
+        const closed = { ...trip, ...patch, stage, endedAt: Date.now() };
         const recent =
           stage === "completed"
             ? [
@@ -803,11 +855,42 @@ export const useCustomerStore = create<CustomerState>()(
             supportSyncInFlight = false;
           });
       },
-      applyWallet: (balance, row) =>
-        set({
-          wallet: balance,
-          ledger: row ? [row, ...get().ledger] : get().ledger,
-        }),
+      hydrateWallet: async () => {
+        if (!hasApi()) return;
+        try {
+          const body = await api<{
+            balance: number;
+            currency: string;
+            entries: Array<{
+              id: string;
+              kind: string;
+              direction: "credit" | "debit";
+              amount: number;
+              status: string;
+              createdAt: number;
+            }>;
+          }>("/wallet");
+          const entries = Array.isArray(body.entries) ? body.entries : [];
+          set({
+            wallet: Number(body.balance) || 0,
+            pending: entries
+              .filter((row) => row.status === "pending")
+              .reduce((sum, row) => sum + Math.abs(Number(row.amount) || 0), 0),
+            ledger: entries.map((row) => {
+              const amount = Math.abs(Number(row.amount) || 0);
+              return {
+                id: row.id,
+                label: walletLabel(row.kind),
+                amount: row.direction === "credit" ? amount : -amount,
+                at: Number(row.createdAt) || Date.now(),
+                pending: row.status !== "posted",
+              };
+            }),
+          });
+        } catch {
+          /* offline / API off — keep the cached balance */
+        }
+      },
     }),
     {
       name: "rapyd-rider",
@@ -829,27 +912,18 @@ export const useCustomerStore = create<CustomerState>()(
           ...emptyIdentity(),
           ...(current.identity || {}),
         };
-        if (hasApi() || trips.length > 0 || current.wallet > 0) {
-          useCustomerStore.setState({
-            booking,
-            trips,
-            recent,
-            scheduled,
-            publicCode,
-            identity,
-          });
-          return;
-        }
-        const seeded = customerDummy();
+        // Live data only — do not seed dummy trips / wallet / scheduled rides.
+        const liveTrips = trips.filter((trip) => !trip.sample && !String(trip.id || "").startsWith("hist_"));
         useCustomerStore.setState({
-          ...seeded,
           booking,
+          trips: liveTrips,
+          recent,
+          scheduled: scheduled.filter((trip) => !trip.sample),
           publicCode,
           identity,
-          home: current.home ?? seeded.home,
-          work: current.work ?? seeded.work,
-          recent: recent.length ? recent : seeded.recent,
-          scheduled: scheduled.length ? scheduled : seeded.scheduled,
+          ...(hasApi() && current.wallet > 0 && liveTrips.length === 0 && trips.some((trip) => trip.sample)
+            ? { wallet: 0, ledger: [] }
+            : {}),
         });
       },
       partialize: (state) => ({
@@ -872,6 +946,8 @@ export const useCustomerStore = create<CustomerState>()(
         scheduled: state.scheduled,
         notices: state.notices,
         support: state.support,
+        alongEnabled: state.alongEnabled,
+        needsProfile: state.needsProfile,
       }),
     },
   ),

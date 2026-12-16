@@ -90,10 +90,11 @@ export class WalletService {
     if (!payment || payment.userId !== userId) {
       throw new NotFoundException('Funding not found.');
     }
-    // A driver plan reference must never be redeemed as wallet cash.
-    if ((payment.raw || {}).purpose === 'driver_subscription') {
+    // Only a wallet top-up reference can credit wallet cash. Driver plans and
+    // ride payments have their own settlement paths.
+    if ((payment.raw || {}).purpose !== 'wallet_topup') {
       throw new BadRequestException(
-        'That payment is for a driver plan, not a wallet top-up.',
+        'That payment is not a wallet top-up.',
       );
     }
     if (payment.status === 'succeeded') return this.overview(userId);
@@ -134,8 +135,9 @@ export class WalletService {
     const payment = await this.store.getPaymentByRef(reference);
     // Not a wallet top-up we created — ignore rather than guess at an owner.
     if (!payment) return;
-    // A driver plan is settled by SubscriptionsService, never credited as cash.
-    if ((payment.raw || {}).purpose === 'driver_subscription') return;
+    // Only wallet top-ups are credited as cash. Driver plans and ride
+    // payments are settled by their own handlers.
+    if ((payment.raw || {}).purpose !== 'wallet_topup') return;
     if (payment.status === 'succeeded') return;
 
     await this.ledger.post({
@@ -171,6 +173,11 @@ export class WalletService {
       promoDiscount: ride.promoDiscount,
       earnings: ride.earnings,
       commissionPercent: ride.commissionPercent,
+      paymentStatus: ride.paymentStatus,
+      paymentRef: ride.paymentRef,
+      paidAt: ride.paidAt,
+      paymentChannel: ride.paymentChannel,
+      paymentSettlement: ride.paymentSettlement,
       charges: ride.charges,
       endedAt: ride.endedAt,
       entries,

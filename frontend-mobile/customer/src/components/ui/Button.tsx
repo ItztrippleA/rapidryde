@@ -1,6 +1,7 @@
-import { ActivityIndicator, Pressable, Text } from "react-native";
+import { ActivityIndicator, Pressable } from "react-native";
 import * as Haptics from "expo-haptics";
 import { usePalette } from "../../theme/Theme";
+import { Text } from "./Typography";
 
 export function Button({
   label,

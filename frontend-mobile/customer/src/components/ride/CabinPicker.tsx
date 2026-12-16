@@ -1,23 +1,33 @@
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import Svg, { Ellipse, Path, Rect } from "react-native-svg";
 import { Ionicons } from "@expo/vector-icons";
 import { usePalette } from "../../theme/Theme";
-import { brand } from "../../theme/tokens";
 import { CABIN_SEATS, seatTaken, type CabinSeatId } from "../../lib/seats";
+import { Text } from "../ui/Typography";
 
 type Props = {
   taken: number;
+  /** Exact passenger seats already filled (preferred over sequential `taken`). */
+  occupiedIndices?: number[];
   selectedIndex: number;
   onSelect?: (index: number) => void;
   compact?: boolean;
   colour?: string;
 };
 
-export function CabinPicker({ taken, selectedIndex, onSelect, compact, colour }: Props) {
+export function CabinPicker({
+  taken,
+  occupiedIndices,
+  selectedIndex,
+  onSelect,
+  compact,
+  colour,
+}: Props) {
   const palette = usePalette();
   const body = colour || "#5B7FA8";
   const width = compact ? 168 : 220;
   const height = compact ? 220 : 280;
+  const busy = (index: number) => seatTaken(index, taken, occupiedIndices);
 
   return (
     <View style={{ alignItems: "center", gap: compact ? 8 : 12 }}>
@@ -44,10 +54,10 @@ export function CabinPicker({ taken, selectedIndex, onSelect, compact, colour }:
             <SeatButton
               seatId="front"
               label="Front"
-              taken={seatTaken(0, taken)}
+              taken={busy(0)}
               selected={selectedIndex === 0}
               compact={compact}
-              onPress={onSelect && !seatTaken(0, taken) ? () => onSelect(0) : undefined}
+              onPress={onSelect && !busy(0) ? () => onSelect(0) : undefined}
             />
           </View>
         </View>
@@ -57,18 +67,18 @@ export function CabinPicker({ taken, selectedIndex, onSelect, compact, colour }:
             <SeatButton
               seatId="rear_left"
               label="Rear L"
-              taken={seatTaken(1, taken)}
+              taken={busy(1)}
               selected={selectedIndex === 1}
               compact={compact}
-              onPress={onSelect && !seatTaken(1, taken) ? () => onSelect(1) : undefined}
+              onPress={onSelect && !busy(1) ? () => onSelect(1) : undefined}
             />
             <SeatButton
               seatId="rear_right"
               label="Rear R"
-              taken={seatTaken(2, taken)}
+              taken={busy(2)}
               selected={selectedIndex === 2}
               compact={compact}
-              onPress={onSelect && !seatTaken(2, taken) ? () => onSelect(2) : undefined}
+              onPress={onSelect && !busy(2) ? () => onSelect(2) : undefined}
             />
           </View>
         </View>
@@ -162,13 +172,22 @@ function Legend({ swatch, label, border }: { swatch: string; label: string; bord
   );
 }
 
-export function CabinSeatSummary({ taken, selectedIndex }: { taken: number; selectedIndex: number }) {
+export function CabinSeatSummary({
+  taken,
+  selectedIndex,
+  occupiedIndices,
+}: {
+  taken: number;
+  selectedIndex: number;
+  occupiedIndices?: number[];
+}) {
   const palette = usePalette();
-  const open = Math.max(0, CABIN_SEATS.length - taken - (selectedIndex >= taken ? 1 : 0));
+  const busyCount = occupiedIndices?.length ?? taken;
   const seat = CABIN_SEATS.find((row) => row.index === selectedIndex);
   return (
     <Text style={{ color: palette.muted }}>
-      {seat ? `${seat.label} selected` : "Pick a seat"} · {taken} taken · {open} open
+      {seat ? `${seat.label} selected` : "Pick a seat"} · {busyCount} taken ·{" "}
+      {Math.max(0, CABIN_SEATS.length - busyCount)} open
     </Text>
   );
 }
@@ -179,5 +198,5 @@ export function cabinColour(name?: string) {
   if (key.includes("black")) return "#2A2A2A";
   if (key.includes("white")) return "#D9D4CB";
   if (key.includes("silver")) return "#9AA3AD";
-  return brand.orange === "#FF6A00" ? "#5B7FA8" : "#5B7FA8";
+  return "#5B7FA8";
 }

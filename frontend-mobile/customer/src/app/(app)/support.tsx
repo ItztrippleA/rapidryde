@@ -1,18 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { usePalette } from "../../theme/Theme";
 import { Rise } from "../../components/ui/Rise";
 import { useCustomerStore } from "../../store/useCustomerStore";
+import { Text, TextInput } from "../../components/ui/Typography";
 
 const templates = ["A charge looks wrong", "My driver has not arrived", "A trip needs a look"];
 

@@ -12,6 +12,15 @@ export function formatNigerian(input: string) {
   return ["+234", ...parts].join(" ").trim();
 }
 
+/** The 10 national digits grouped for display next to a fixed +234 prefix: 803 123 4567. */
+export function formatNational(input: string) {
+  let d = digitsOf(input);
+  if (d.startsWith("234")) d = d.slice(3);
+  if (d.startsWith("0")) d = d.slice(1);
+  d = d.slice(0, 10);
+  return [d.slice(0, 3), d.slice(3, 6), d.slice(6, 10)].filter(Boolean).join(" ");
+}
+
 export function normalizeNigerian(input: string) {
   let d = digitsOf(input);
   if (d.startsWith("234")) d = d.slice(3);

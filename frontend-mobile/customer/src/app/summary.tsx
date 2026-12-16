@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Screen } from "../components/ui/Screen";
@@ -7,6 +7,7 @@ import { Button } from "../components/ui/Button";
 import { usePalette } from "../theme/Theme";
 import { useCustomerStore } from "../store/useCustomerStore";
 import { naira, whenLabel } from "../lib/format";
+import { Text, TextInput } from "../components/ui/Typography";
 
 export default function Summary() {
   const palette = usePalette();
@@ -48,18 +49,33 @@ export default function Summary() {
         )
       }
     >
-      <Text style={{ color: palette.ink, fontSize: 32, fontWeight: "700" }}>{trip.stage === "completed" ? "Trip complete" : "Ride"}</Text>
+      <Text style={{ color: palette.ink, fontSize: 32, fontWeight: "700" }}>
+        {trip.stage === "completed"
+          ? "Trip complete"
+          : trip.stage === "cancelled" && trip.fare > 0
+            ? "Trip ended early"
+            : "Ride"}
+      </Text>
       <Text style={{ color: palette.muted }}>{trip.pickup.label} → {trip.dropoff.label}</Text>
       {trip.stops.map((stop) => (
         <Text key={stop.id} style={{ color: palette.muted }}>Stop · {stop.label}</Text>
       ))}
-      <Text style={{ color: palette.ink, fontSize: 28, fontWeight: "700" }}>{trip.stage === "completed" ? naira(trip.fare) : "No fare"}</Text>
+      <Text style={{ color: palette.ink, fontSize: 28, fontWeight: "700" }}>
+        {trip.stage === "completed" || (trip.stage === "cancelled" && trip.fare > 0)
+          ? naira(trip.fare)
+          : "No fare"}
+      </Text>
       <Text style={{ color: palette.muted }}>
         {trip.classLabel} · {trip.payment} · {whenLabel(trip.endedAt || trip.startedAt)}
         {trip.driver ? ` · ${trip.driver.name}` : ""}
       </Text>
       <Text style={{ color: palette.muted }}>Fare {naira(trip.fare)}.</Text>
-      {trip.stage === "completed" ? (
+      {trip.stage === "cancelled" && trip.fare > 0 ? (
+        <Text style={{ color: palette.muted }}>
+          Charged for distance covered (~{trip.km.toFixed(1)} km). Your driver received this fare.
+        </Text>
+      ) : null}
+      {trip.stage === "completed" || (trip.stage === "cancelled" && trip.fare > 0) ? (
         <>
           <Text style={{ color: palette.ink, fontWeight: "700" }}>Rate this trip</Text>
           <View style={{ flexDirection: "row", gap: 8 }}>

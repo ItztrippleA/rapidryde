@@ -23,6 +23,7 @@ import type { JwtPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
+import { RidePaymentsService } from '../wallet/ride-payments.service';
 import type { PaymentMethod, RideStatus } from './ride.types';
 import { RidesService } from './rides.service';
 
@@ -290,7 +291,10 @@ class ChatDto {
 
 @Controller('rides')
 export class RidesController {
-  constructor(private readonly rides: RidesService) {}
+  constructor(
+    private readonly rides: RidesService,
+    private readonly ridePayments: RidePaymentsService,
+  ) {}
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('customer', 'admin')
@@ -396,6 +400,26 @@ export class RidesController {
   @Get('active/current')
   active(@Req() req: { user: JwtPayload }) {
     return this.rides.activeFor(req.user.sub, req.user.role);
+  }
+
+  /** Customer starts Paystack Checkout with a flat split to the driver. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
+  @Post(':id/payment/init')
+  initPayment(@Req() req: { user: JwtPayload }, @Param('id') id: string) {
+    return this.ridePayments.initRidePayment(id, req.user.sub);
+  }
+
+  /** Customer confirms a Paystack payment after the checkout browser closes. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
+  @Get(':id/payment/:reference')
+  confirmPayment(
+    @Req() req: { user: JwtPayload },
+    @Param('id') id: string,
+    @Param('reference') reference: string,
+  ) {
+    return this.ridePayments.confirmRidePayment(req.user.sub, id, reference);
   }
 
   /** Driver rejects an offer — that ride id will not be re-offered to them. */

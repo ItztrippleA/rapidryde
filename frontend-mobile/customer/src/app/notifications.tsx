@@ -1,4 +1,4 @@
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { router } from "expo-router";
 import { useEffect } from "react";
 import { Screen } from "../components/ui/Screen";
@@ -6,6 +6,7 @@ import { Button } from "../components/ui/Button";
 import { usePalette } from "../theme/Theme";
 import { useCustomerStore } from "../store/useCustomerStore";
 import { whenLabel } from "../lib/format";
+import { Text } from "../components/ui/Typography";
 
 export default function Notifications() {
   const palette = usePalette();

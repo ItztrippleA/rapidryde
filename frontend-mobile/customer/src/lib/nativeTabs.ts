@@ -9,7 +9,7 @@ export function iosMajorVersion() {
 
 export function tabTint(palette: Palette): ColorValue {
   if (Platform.OS === "ios") {
-    return DynamicColorIOS({ light: "#FF6A00", dark: "#E2B657" });
+    return DynamicColorIOS({ light: "#B8D92F", dark: "#E2B657" });
   }
   return palette.accent;
 }

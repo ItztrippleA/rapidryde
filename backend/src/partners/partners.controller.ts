@@ -9,8 +9,11 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles } from '../auth/roles.decorator';
+import { RolesGuard } from '../auth/roles.guard';
 import type { JwtPayload } from '../auth/auth.types';
 import { JobsService } from '../queue/jobs.service';
+import { RidePaymentsService } from '../wallet/ride-payments.service';
 import { KycService } from './kyc.service';
 
 class NinDto {
@@ -39,6 +42,11 @@ class NinDto {
   threshold?: number;
 }
 
+class DojahStatusDto {
+  @IsString()
+  nin!: string;
+}
+
 class ResolveDto {
   @IsString()
   bankCode!: string;
@@ -61,6 +69,7 @@ export class PartnersController {
   constructor(
     private readonly jobs: JobsService,
     private readonly kyc: KycService,
+    private readonly ridePayments: RidePaymentsService,
   ) {}
 
   @UseGuards(JwtAuthGuard)
@@ -75,15 +84,27 @@ export class PartnersController {
     });
   }
 
-  @UseGuards(JwtAuthGuard)
+  /** Admin desk: fetch live Dojah status for a NIN without storing it. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Post('admin/kyc/dojah-status')
+  async dojahStatus(@Body() body: DojahStatusDto) {
+    return this.kyc.lookupNinForAdmin(body.nin);
+  }
+
+  /**
+   * Driver payout setup: resolve the bank account with Paystack and create or
+   * update the driver's split subaccount. Only masked details are stored.
+   */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('driver')
   @Post('payouts/resolve')
   async resolve(@Req() req: { user: JwtPayload }, @Body() body: ResolveDto) {
-    await this.jobs.enqueue('kyc.verify', {
-      userId: req.user.sub,
-      kind: 'bank',
-      payload: { bankCode: body.bankCode, accountNumber: body.accountNumber },
-    });
-    return { accountName: 'Pending name check' };
+    return this.ridePayments.setupDriverPayoutAccount(
+      req.user.sub,
+      body.bankCode,
+      body.accountNumber,
+    );
   }
 
   @UseGuards(JwtAuthGuard)

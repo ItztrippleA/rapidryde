@@ -1,25 +1,35 @@
 import { useState } from "react";
-import { Image, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
+import { File } from "expo-file-system";
 import { usePalette } from "../../theme/Theme";
+import { Text } from "../ui/Typography";
+import { uploadImageUri } from "../../lib/cloudinary";
+import { ApiError } from "../../lib/api";
 
 export function PhotoSlot({
   label,
   uri,
   onChange,
   cameraOnly,
+  encodeBase64 = false,
   minWidth = 500,
   hint,
+  folder = "customers",
 }: {
   label: string;
   uri: string;
   onChange: (uri: string) => void;
   cameraOnly?: boolean;
+  /** Keep the photo as a data URL instead of uploading it (used for selfies). */
+  encodeBase64?: boolean;
   minWidth?: number;
   hint?: string;
+  folder?: "drivers" | "customers" | "admin" | "misc";
 }) {
   const palette = usePalette();
   const [note, setNote] = useState("");
+  const [uploading, setUploading] = useState(false);
 
   async function pick(camera: boolean) {
     const permission = camera
@@ -48,7 +58,17 @@ export function PhotoSlot({
       return;
     }
     setNote("");
-    onChange(asset.uri);
+    setUploading(true);
+    try {
+      const remote = encodeBase64
+        ? `data:image/jpeg;base64,${(await new File(asset.uri).base64()).replace(/\s/g, "")}`
+        : await uploadImageUri(asset.uri, folder);
+      onChange(remote);
+    } catch (error) {
+      setNote(error instanceof ApiError ? error.message : "Could not upload that photo. Try again.");
+    } finally {
+      setUploading(false);
+    }
   }
 
   return (
@@ -69,16 +89,30 @@ export function PhotoSlot({
             backgroundColor: palette.raised,
           }}
         >
-          <Text style={{ color: palette.muted }}>No photo yet</Text>
+          {uploading ? (
+            <ActivityIndicator color={palette.accent} />
+          ) : (
+            <Text style={{ color: palette.muted }}>No photo yet</Text>
+          )}
         </View>
       )}
       <View style={{ flexDirection: "row", gap: 8 }}>
-        <Pressable onPress={() => void pick(true)} style={pill(palette.paper, palette.line)}>
-          <Text style={{ color: palette.ink, fontWeight: "700" }}>{uri ? "Retake" : cameraOnly ? "Take selfie" : "Camera"}</Text>
+        <Pressable
+          disabled={uploading}
+          onPress={() => void pick(true)}
+          style={pill(palette.paper, palette.line, uploading)}
+        >
+          <Text style={{ color: palette.ink, fontWeight: "700" }}>
+            {uploading ? "Uploading…" : uri ? "Retake" : cameraOnly ? "Take selfie" : "Camera"}
+          </Text>
         </Pressable>
         {cameraOnly ? null : (
-          <Pressable onPress={() => void pick(false)} style={pill(palette.paper, palette.line)}>
-            <Text style={{ color: palette.ink, fontWeight: "700" }}>Upload</Text>
+          <Pressable
+            disabled={uploading}
+            onPress={() => void pick(false)}
+            style={pill(palette.paper, palette.line, uploading)}
+          >
+            <Text style={{ color: palette.ink, fontWeight: "700" }}>{uploading ? "Uploading…" : "Upload"}</Text>
           </Pressable>
         )}
       </View>
@@ -88,7 +122,7 @@ export function PhotoSlot({
   );
 }
 
-function pill(backgroundColor: string, borderColor: string) {
+function pill(backgroundColor: string, borderColor: string, disabled?: boolean) {
   return {
     flex: 1,
     minHeight: 48,
@@ -98,5 +132,6 @@ function pill(backgroundColor: string, borderColor: string) {
     backgroundColor,
     borderWidth: 1,
     borderColor,
+    opacity: disabled ? 0.55 : 1,
   };
 }

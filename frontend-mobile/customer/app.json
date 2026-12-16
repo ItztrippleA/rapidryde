@@ -11,19 +11,29 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.rapydryd.customer",
+      "buildNumber": "14",
       "config": {
         "googleMapsApiKey": ""
       },
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Rapyd Ryd uses your location to set pickup and follow your trip.",
-        "NSCameraUsageDescription": "The camera is used for your profile photo.",
-        "NSPhotoLibraryUsageDescription": "Photos are used for your profile.",
-        "NSMicrophoneUsageDescription": "Rapyd Ryd uses the microphone so you can send voice notes to your driver.",
-        "ITSAppUsesNonExemptEncryption": false
+        "NSLocationWhenInUseUsageDescription": "Rapyd Ryd needs your location to set your pickup point, show nearby drivers, and track your trip until you arrive.",
+        "NSCameraUsageDescription": "Rapyd Ryd needs camera access so you can take a profile photo and complete identity verification.",
+        "NSPhotoLibraryUsageDescription": "Rapyd Ryd needs photo library access so you can choose a profile photo.",
+        "NSMicrophoneUsageDescription": "Rapyd Ryd needs microphone access so you can send voice notes to your driver during a trip.",
+        "NSUserNotificationsUsageDescription": "Rapyd Ryd sends notifications for trip status, driver updates, and important account alerts.",
+        "ITSAppUsesNonExemptEncryption": false,
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLSchemes": [
+              "rapydryd"
+            ]
+          }
+        ]
       }
     },
     "android": {
       "package": "com.rapydryd.customer",
+      "versionCode": 13,
       "config": {
         "googleMaps": {
           "apiKey": ""
@@ -33,15 +43,18 @@
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.CAMERA",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.VIBRATE",
         "android.permission.RECORD_AUDIO",
-        "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.CAMERA",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.POST_NOTIFICATIONS",
         "android.permission.VIBRATE",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECEIVE_BOOT_COMPLETED"
+      ],
+      "blockedPermissions": [
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.FOREGROUND_SERVICE_CAMERA"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#070707",
@@ -76,20 +89,25 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Rapyd Ryd uses your location to set pickup and follow your trip."
+          "locationWhenInUsePermission": "Rapyd Ryd needs your location to set your pickup point, show nearby drivers, and track your trip until you arrive.",
+          "isIosBackgroundLocationEnabled": false,
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
         }
       ],
       [
         "expo-notifications",
         {
-          "color": "#E2B657"
+          "color": "#E2B657",
+          "defaultChannel": "trip-updates",
+          "enableBackgroundRemoteNotifications": false
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Photos are used for your profile.",
-          "cameraPermission": "The camera is used for your profile photo."
+          "photosPermission": "Rapyd Ryd needs photo library access so you can choose a profile photo.",
+          "cameraPermission": "Rapyd Ryd needs camera access so you can take a profile photo and complete identity verification."
         }
       ],
       [
@@ -99,7 +117,15 @@
           "androidGoogleMapsApiKey": ""
         }
       ],
-      "expo-audio"
+      "expo-audio",
+      "expo-updates",
+      "expo-web-browser",
+      [
+        "react-native-nitro-google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": false
@@ -113,6 +139,15 @@
           "web": true
         }
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "enabled": true,
+      "url": "https://u.expo.dev/f2f812c0-a8fc-41df-a82d-7b52f43817f6",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
     }
   }
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
@@ -11,8 +11,10 @@ import { Rise } from "../components/ui/Rise";
 import { usePalette } from "../theme/Theme";
 import { displayName, useCustomerStore } from "../store/useCustomerStore";
 import { clearAccount } from "../lib/session";
+import { clearAuthDraft } from "../lib/authDraft";
 import { api, ApiError, hasApi } from "../lib/api";
 import { stopRide } from "../services/realtime";
+import { Text } from "../components/ui/Typography";
 
 export default function Account() {
   const palette = usePalette();
@@ -44,8 +46,14 @@ export default function Account() {
       mediaTypes: ["images"],
       quality: 0.6,
     });
-    if (!result.canceled && result.assets[0])
+    if (result.canceled || !result.assets[0]) return;
+    try {
+      const { uploadImageUri } = await import("../lib/cloudinary");
+      const url = await uploadImageUri(result.assets[0].uri, "customers");
+      saveProfile({ photo: url });
+    } catch {
       saveProfile({ photo: result.assets[0].uri });
+    }
   }
 
   function save() {
@@ -62,6 +70,7 @@ export default function Account() {
     try {
       if (hasApi()) await api("/auth/account", { method: "DELETE" });
       stopRide();
+      clearAuthDraft();
       await clearAccount();
       deleteLocal();
       router.replace("/welcome");
@@ -78,6 +87,7 @@ export default function Account() {
 
   async function leave() {
     stopRide();
+    clearAuthDraft();
     await clearAccount();
     signOut();
     router.replace("/welcome");
@@ -138,25 +148,33 @@ export default function Account() {
             ? "Signed in on this phone"
             : phone || "No mobile number yet"}
         </Text>
-        {identity.maskedNin ? (
-          <Text style={{ color: palette.muted }}>
-            {/* NIN {identity.maskedNin} */}
-            {identity.status === "approved"
-              ? typeof identity.matchConfidence === "number"
-                ? ` · verified · face ${Math.round(identity.matchConfidence)}%`
-                : " · verified"
-              : ` · ${identity.status}`}
-          </Text>
-        ) : (
-          <Pressable
-            onPress={() => router.push("/identity")}
-            style={{ minHeight: 36, justifyContent: "center" }}
+        <Pressable
+          onPress={() => router.push("/identity")}
+          style={{ minHeight: 36, justifyContent: "center", gap: 2 }}
+        >
+          <Text
+            style={{
+              color:
+                identity.status === "approved"
+                  ? "#8FB800"
+                  : identity.status === "pending"
+                    ? "#C9A227"
+                    : palette.accent,
+              fontWeight: "700",
+            }}
           >
-            <Text style={{ color: palette.accent, fontWeight: "700" }}>
-              Verify NIN & face
-            </Text>
-          </Pressable>
-        )}
+            {identity.status === "approved"
+              ? "Identification verified"
+              : identity.status === "pending"
+                ? "Verification in progress…"
+                : "Identification not verified"}
+          </Text>
+          {identity.maskedNin ? (
+            <Text style={{ color: palette.muted }}>NIN {identity.maskedNin}</Text>
+          ) : identity.status !== "approved" ? (
+            <Text style={{ color: palette.muted }}>Tap to add your NIN</Text>
+          ) : null}
+        </Pressable>
       </Rise>
       <Rise index={2} style={{ gap: 12 }}>
         <Field

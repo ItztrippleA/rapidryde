@@ -6,12 +6,19 @@ export const rideBase = process.env.EXPO_PUBLIC_RIDE_URL?.replace(/\/$/, "") ?? 
 
 function mapsKeyFromConfig() {
   const config = Constants.expoConfig;
+  const extra = config?.extra as { googlePlacesApiKey?: string; googleMapsApiKey?: string } | undefined;
   const ios = config?.ios?.config?.googleMapsApiKey;
   const android = config?.android?.config as { googleMaps?: { apiKey?: string } } | undefined;
-  return ios || android?.googleMaps?.apiKey || "";
+  return (
+    extra?.googlePlacesApiKey ||
+    extra?.googleMapsApiKey ||
+    ios ||
+    android?.googleMaps?.apiKey ||
+    ""
+  );
 }
 
-/** Client Maps/Places keys — never commit real keys; use EAS secrets / .env */
+/** Client Maps/Places keys — baked via EXPO_PUBLIC_* / app.config extra for EAS. */
 export const placesKey = (
   process.env.EXPO_PUBLIC_GOOGLE_PLACES_KEY ||
   process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY ||

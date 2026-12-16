@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text } from "react-native";
+import { Pressable } from "react-native";
 import { router } from "expo-router";
 import { Screen } from "../../components/ui/Screen";
 import { OtpInput } from "../../components/ui/OtpInput";
 import { Button } from "../../components/ui/Button";
 import { usePalette } from "../../theme/Theme";
 import { authDraft, clearAuthDraft } from "../../lib/authDraft";
-import { api, ApiError, hasApi } from "../../lib/api";
+import { api, hasApi } from "../../lib/api";
+import { authErrorMessage } from "../../lib/authErrors";
 import { saveSession } from "../../lib/session";
 import { useCustomerStore } from "../../store/useCustomerStore";
 import { uid } from "../../lib/format";
+import { Text } from "../../components/ui/Typography";
 
 export default function Otp() {
   const palette = usePalette();
@@ -86,17 +88,14 @@ export default function Otp() {
         });
       }
       clearAuthDraft();
-      router.replace("/identity");
+      const { SKIP_NIN_VERIFICATION } = await import("../../lib/flags");
+      if (!SKIP_NIN_VERIFICATION && purpose === "register") {
+        router.replace("/identity");
+      } else {
+        router.replace("/(app)/home");
+      }
     } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message === "Invalid code" || /invalid code/i.test(err.message)
-            ? "That code is wrong. Check the email and try again."
-            : err.message === "SESSION"
-              ? "Sign-in expired. Go back and request a new code."
-              : err.message
-          : "The code was not accepted.";
-      setError(message);
+      setError(authErrorMessage(err, "The code was not accepted."));
     } finally {
       submitting.current = false;
       setLoading(false);

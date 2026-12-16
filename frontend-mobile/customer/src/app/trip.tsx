@@ -1,24 +1,35 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { KeyboardAvoidingView, Linking, Modal, Pressable, ScrollView, Share, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Linking, Modal, Pressable, ScrollView, Share, View } from "react-native";
 import Animated, { FadeIn, ZoomIn, ZoomOut } from "react-native-reanimated";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { CityMap } from "../components/map/CityMap";
+import { CityMap, type CityMapHandle } from "../components/map/CityMap";
+import { CancelReasonSheet } from "../components/trip/CancelReasonSheet";
 import { DriverFace } from "../components/trip/DriverFace";
 import { Rise } from "../components/ui/Rise";
 import { usePalette } from "../theme/Theme";
 import { brand } from "../theme/tokens";
 import { useCustomerStore } from "../store/useCustomerStore";
-import { kmBetween, lerpPin } from "../lib/geo";
+import { bearing, kmBetween, lerpPin } from "../lib/geo";
 import { naira, uid } from "../lib/format";
-import { pricing } from "../lib/fare";
 import { clearTripPin, readTripPin, saveTripPin } from "../lib/session";
 import { api, hasApi, hasRideService } from "../lib/api";
-import { connectRide, publishPassengerLocation, publishRide, stopRide } from "../services/realtime";
+import {
+  connectRide,
+  publishPassengerLocation,
+  publishRide,
+  stopRide,
+  type AlongSplitOffer,
+} from "../services/realtime";
 import { VoiceBubble, VoiceMic } from "../components/chat/VoiceNote";
+import { useArrivalWaitCountdown } from "../hooks/useArrivalWaitCountdown";
+import { resolvePickupPin } from "../lib/pickupPin";
 import { estimateRoute, etaLabel, type RouteEstimate } from "../lib/routing";
+import { estimateFare } from "../lib/fare";
+import { seatLabel } from "../lib/seats";
+import { Text, TextInput } from "../components/ui/Typography";
 
 const templates = ["I'm at the pickup", "Where are you?", "I'm coming out", "I'm running late"];
 
@@ -35,19 +46,37 @@ export default function Trip() {
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const trip = useCustomerStore((s) => s.trip);
+  const coords = useCustomerStore((s) => s.coords);
   const patchTrip = useCustomerStore((s) => s.patchTrip);
   const finishTrip = useCustomerStore((s) => s.finishTrip);
   const addNotice = useCustomerStore((s) => s.addNotice);
   const [pin, setPin] = useState("");
   const [open, setOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [text, setText] = useState("");
   const [chat, setChat] = useState<ChatLine[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   const [callNote, setCallNote] = useState("");
   const [link, setLink] = useState<"off" | "live" | "reconnecting">("off");
-  const [marker, setMarker] = useState(trip?.driver ? { latitude: trip.driver.latitude, longitude: trip.driver.longitude } : null);
+  const [marker, setMarker] = useState(
+    trip?.driver
+      ? {
+          latitude: trip.driver.latitude,
+          longitude: trip.driver.longitude,
+          heading: trip.driver.heading ?? null,
+        }
+      : null,
+  );
   const [eta, setEta] = useState<RouteEstimate | null>(null);
+  const [alongSplit, setAlongSplit] = useState<AlongSplitOffer | null>(null);
+  const [alongSplitBusy, setAlongSplitBusy] = useState(false);
   const thread = useRef<{ scrollToEnd: (options?: { animated?: boolean }) => void } | null>(null);
+  const mapRef = useRef<CityMapHandle>(null);
+  const waitClock = useArrivalWaitCountdown(
+    trip?.id,
+    trip?.stage === "arrived",
+  );
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => thread.current?.scrollToEnd({ animated: true }));
@@ -63,10 +92,14 @@ export default function Trip() {
       if (!current?.driver) return;
       const from = { latitude: current.driver.latitude, longitude: current.driver.longitude };
       const next = lerpPin(from, target, 0.25);
-      const driver = { ...current.driver, ...next };
+      const driver = {
+        ...current.driver,
+        ...next,
+        heading: bearing(from, next),
+      };
       const km = kmBetween(next, target);
       if (current.stage === "assigned" && km < 0.4) {
-        const code = `${Math.floor(1000 + Math.random() * 9000)}`;
+        const code = resolvePickupPin(current.id);
         void saveTripPin(code);
         setPin(code);
         patchTrip({ driver, stage: "arrived" });
@@ -93,16 +126,26 @@ export default function Trip() {
     let frame = 0;
     const step = () => {
       const t = Math.min(1, (Date.now() - started) / 900);
-      setMarker(lerpPin(from, to, t));
+      const next = lerpPin(from, to, t);
+      setMarker({
+        ...next,
+        heading:
+          to.heading != null && to.heading >= 0
+            ? to.heading
+            : kmBetween(from, to) > 0.008
+              ? bearing(from, to)
+              : marker?.heading ?? null,
+      });
       if (t < 1) frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [trip?.driver?.latitude, trip?.driver?.longitude]);
+  }, [trip?.driver?.latitude, trip?.driver?.longitude, trip?.driver?.heading]);
 
   useEffect(() => {
     if (!trip || trip.sample || !hasApi()) return;
     void api<{
+      pickupPin?: string | null;
       chat?: Array<{
         id: string;
         from: string;
@@ -113,6 +156,11 @@ export default function Trip() {
       }>;
     }>(`/rides/${trip.id}`)
       .then((ride) => {
+        if (trip.stage === "arrived") {
+          const code = resolvePickupPin(trip.id, ride.pickupPin);
+          setPin(code);
+          void saveTripPin(code);
+        }
         if (!Array.isArray(ride.chat) || !ride.chat.length) return;
         setChat(
           ride.chat.map((message) => ({
@@ -126,7 +174,18 @@ export default function Trip() {
         );
       })
       .catch(() => undefined);
-  }, [trip?.id, trip?.sample]);
+  }, [trip?.id, trip?.sample, trip?.stage]);
+
+  useEffect(() => {
+    if (!trip?.id || trip.stage !== "arrived") {
+      if (trip?.stage !== "arrived") setPin("");
+      return;
+    }
+    // Same code on both apps: server pin when present, else stable hash of ride id.
+    const code = resolvePickupPin(trip.id);
+    setPin(code);
+    void saveTripPin(code);
+  }, [trip?.stage, trip?.id]);
 
   useEffect(() => {
     if (!trip || trip.sample || !hasRideService()) return;
@@ -134,10 +193,27 @@ export default function Trip() {
       {
         onStatus: setLink,
         onDriver: (driver) => patchTrip({ driver, stage: "assigned" }),
-        onStage: (stage) => {
+        onStage: (stage, meta) => {
           if (stage === "arrived") {
-            void readTripPin().then((value) => setPin(value || ""));
-            addNotice("Driver has arrived", "Open the trip to see the pickup PIN. It is not in this notice.");
+            const applyPin = (code: string) => {
+              if (!/^\d{4}$/.test(code)) return;
+              setPin(code);
+              void saveTripPin(code);
+            };
+            applyPin(resolvePickupPin(trip.id, meta?.pickupPin));
+            if (hasApi()) {
+              void api<{ pickupPin?: string | null }>(`/rides/${encodeURIComponent(trip.id)}`)
+                .then((ride) => applyPin(resolvePickupPin(trip.id, ride.pickupPin)))
+                .catch(() => undefined);
+            }
+            addNotice("Driver has arrived", "Match the pickup code with your driver.");
+          }
+          if (stage === "on_trip") {
+            // Trip started — drop pickup PIN + wait clock; do not keep showing free-wait.
+            void clearTripPin();
+            setPin("");
+            patchTrip({ stage: "on_trip" });
+            return;
           }
           if (stage === "completed") {
             finishTrip("completed");
@@ -145,15 +221,39 @@ export default function Trip() {
             return;
           }
           if (stage === "cancelled") {
+            void clearTripPin();
+            if (meta?.midTripCancel && Number(meta.fare) > 0) {
+              const km = Number(meta.actualKm) || trip.km;
+              finishTrip("cancelled", { fare: Number(meta.fare), km });
+              addNotice(
+                "Trip ended early",
+                `${naira(Number(meta.fare))} for ~${km.toFixed(1)} km · paid to your driver.`,
+              );
+              router.replace("/summary");
+              return;
+            }
+            addNotice(
+              "Trip cancelled",
+              meta?.by === "customer" ? "You cancelled this trip." : "Your driver cancelled this trip.",
+            );
             finishTrip("cancelled");
             router.replace("/home");
             return;
           }
           patchTrip({ stage });
         },
-        onLocation: (latitude, longitude) => {
+        onLocation: (latitude, longitude, heading) => {
           const driver = useCustomerStore.getState().trip?.driver;
-          if (driver) patchTrip({ driver: { ...driver, latitude, longitude } });
+          if (driver) {
+            patchTrip({
+              driver: {
+                ...driver,
+                latitude,
+                longitude,
+                heading: heading != null && heading >= 0 ? heading : driver.heading,
+              },
+            });
+          }
         },
         onMessage: (payload) =>
           setChat((rows) => [
@@ -176,18 +276,94 @@ export default function Trip() {
           }
           patchTrip({ fare, quote: quoted || current.quote, fareTalk: "waiting", counterFare: undefined });
         },
+        onAlongSplitClosed: (joiningRideId) => {
+          setAlongSplit((current) =>
+            !joiningRideId || current?.joiningRideId === joiningRideId
+              ? null
+              : current,
+          );
+        },
+        onAlongSplit: (offer) => {
+          const current = useCustomerStore.getState().trip;
+          if (!current || offer.rideId !== current.id) return;
+          // Always show for cabin consent — even when the proposed fare is not lower.
+          if (!(offer.proposedFare > 0) && !offer.joiningRideId) return;
+          setAlongSplit({
+            ...offer,
+            proposedFare:
+              offer.proposedFare > 0
+                ? offer.proposedFare
+                : Math.max(400, Math.round((current.fare || current.quote || 0) * 0.7)),
+          });
+          addNotice(
+            "Along seat request",
+            `${offer.newRiderName} wants to join · approve so the driver can accept them`,
+          );
+        },
       },
       trip.id,
     );
     return () => stopRide();
   }, [addNotice, finishTrip, patchTrip, trip?.id, trip?.sample]);
 
+  // Poll in case the split socket was missed while the app was backgrounded.
+  useEffect(() => {
+    if (!trip?.id || trip.sample || !trip.along || !hasApi()) return;
+    let alive = true;
+    const pull = () => {
+      void api<{
+        pendingAlongSplit?: {
+          joiningRideId: string;
+          poolId?: string;
+          proposedFare: number;
+          currentFare: number;
+          newRiderName: string;
+          newRiderKm?: number;
+          seatIndex: number;
+          seatLabel: string;
+          seatsTaken?: number;
+          capacity?: number;
+          freeSeats?: number;
+        } | null;
+      }>(`/rides/${encodeURIComponent(trip.id)}`)
+        .then((ride) => {
+          if (!alive || !ride?.pendingAlongSplit?.joiningRideId) return;
+          const pending = ride.pendingAlongSplit;
+          setAlongSplit((current) => {
+            if (current?.joiningRideId === pending.joiningRideId) return current;
+            return {
+              rideId: trip.id,
+              joiningRideId: pending.joiningRideId,
+              poolId: pending.poolId,
+              seatIndex: pending.seatIndex,
+              seatLabel: pending.seatLabel,
+              currentFare: pending.currentFare,
+              proposedFare: pending.proposedFare,
+              newRiderName: pending.newRiderName,
+              newRiderKm: pending.newRiderKm,
+              seatsTaken: pending.seatsTaken,
+              capacity: pending.capacity,
+              freeSeats: pending.freeSeats,
+              requiresAccept: true,
+            };
+          });
+        })
+        .catch(() => undefined);
+    };
+    pull();
+    const timer = setInterval(pull, 8_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [trip?.id, trip?.sample, trip?.along]);
+
   useEffect(() => {
     if (!trip || trip.sample || !hasRideService()) return;
     const timer = setInterval(() => {
       const coords = useCustomerStore.getState().coords;
       if (!coords) return;
-      publishPassengerLocation(trip.id, coords.latitude, coords.longitude);
+      publishPassengerLocation(trip.id, coords.latitude, coords.longitude, coords.heading);
     }, 12_000);
     return () => clearInterval(timer);
   }, [trip?.id, trip?.sample]);
@@ -293,21 +469,62 @@ export default function Trip() {
     void Linking.openURL(`tel:${phone}`);
   }
 
+  function googleMapsUrl() {
+    const origin = `${trip.pickup.latitude},${trip.pickup.longitude}`;
+    const destination = `${trip.dropoff.latitude},${trip.dropoff.longitude}`;
+    const waypoints =
+      trip.stops?.length > 0
+        ? `&waypoints=${encodeURIComponent(
+            trip.stops.map((stop) => `${stop.latitude},${stop.longitude}`).join("|"),
+          )}`
+        : "";
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}${waypoints}&travelmode=driving`;
+  }
+
+  async function shareRide() {
+    const url = googleMapsUrl();
+    const message = `Rapyd Ryd trip with ${driver.name}. ${trip.pickup.label} → ${trip.dropoff.label}.\n${url}`;
+    try {
+      await Share.share({ message, url });
+    } catch {
+      void Linking.openURL(url);
+    }
+  }
+
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: palette.bg }} behavior="padding" keyboardVerticalOffset={insets.top}>
       <CityMap
-        coords={null}
+        ref={mapRef}
+        coords={coords}
         pickup={trip.pickup}
         dropoff={trip.dropoff}
         stops={trip.stops}
-        driver={marker}
-        approachLeg={trip.stage === "assigned" || trip.stage === "to_pickup"}
+        driver={
+          marker || {
+            latitude: driver.latitude,
+            longitude: driver.longitude,
+            heading: driver.heading ?? null,
+          }
+        }
+        approachLeg={
+          trip.stage === "assigned" ||
+          trip.stage === "to_pickup" ||
+          trip.stage === "arrived"
+        }
+        navigationFollow
+        followTarget="driver"
+        chase={
+          trip.stage === "on_trip" ||
+          trip.stage === "assigned" ||
+          trip.stage === "to_pickup" ||
+          trip.stage === "arrived"
+        }
+        followNonce={trip.stage}
+        showRecenterFab={false}
       />
       <View pointerEvents="box-none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, justifyContent: "space-between" }}>
         <Rise index={0} style={{ marginTop: insets.top + 8, marginHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 22, backgroundColor: palette.paper }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.replace("/home")} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
-            <Ionicons name="chevron-back" size={22} color={palette.ink} />
-          </Pressable>
+          <View style={{ width: 36 }} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: palette.ink, fontSize: 16, fontWeight: "700" }} numberOfLines={1}>{status}</Text>
             <Text style={{ color: palette.muted, fontSize: 12 }} numberOfLines={1}>
@@ -325,7 +542,21 @@ export default function Trip() {
 
         <View pointerEvents="box-none" style={{ paddingHorizontal: 12, paddingBottom: insets.bottom + 10, gap: 10 }}>
           {callNote ? <Text style={{ color: palette.ink, backgroundColor: palette.paper, alignSelf: "flex-start", overflow: "hidden", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 }}>{callNote}</Text> : null}
-          {link === "reconnecting" ? <Text style={{ color: "#C4482D", backgroundColor: palette.paper, alignSelf: "flex-start", overflow: "hidden", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 }}>Live location paused. The connection dropped.</Text> : null}
+          {link === "reconnecting" ? (
+            <Text
+              style={{
+                color: "#C4482D",
+                backgroundColor: palette.paper,
+                alignSelf: "flex-start",
+                overflow: "hidden",
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+              }}
+            >
+              Live location paused — reconnecting…
+            </Text>
+          ) : null}
           <Rise from="up" index={1} style={{ alignItems: "flex-end", gap: 8 }}>
             {chatOpen ? (
               <Animated.View
@@ -382,6 +613,28 @@ export default function Trip() {
                 </View>
               </Animated.View>
             ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Recenter map"
+              onPress={() => mapRef.current?.recenter()}
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: 24,
+                backgroundColor: palette.paper,
+                borderWidth: 1,
+                borderColor: palette.line,
+                alignItems: "center",
+                justifyContent: "center",
+                shadowColor: "#000",
+                shadowOpacity: 0.18,
+                shadowRadius: 8,
+                shadowOffset: { width: 0, height: 3 },
+                elevation: 4,
+              }}
+            >
+              <Ionicons name="navigate" size={22} color={palette.accent} />
+            </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel={chatOpen ? "Close chat" : "Open chat"} onPress={() => setChatOpen((value) => !value)} style={{ width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center", backgroundColor: palette.accent }}>
               <Ionicons name={chatOpen ? "close" : "chatbubble-ellipses"} size={22} color={palette.accentInk} />
               {!chatOpen && chat.length > 0 ? (
@@ -394,6 +647,35 @@ export default function Trip() {
 
           <Rise from="up" index={2} style={{ borderRadius: 24, backgroundColor: palette.paper, padding: 14, gap: 12 }}>
             {trip.stage === "arrived" ? <Text style={{ color: palette.ink, fontWeight: "700" }}>Your driver is at the pickup.</Text> : null}
+            {trip.stage === "arrived" && waitClock.active ? (
+              <View
+                style={{
+                  borderRadius: 16,
+                  paddingVertical: 12,
+                  paddingHorizontal: 14,
+                  backgroundColor: waitClock.expired ? "#F8E8E4" : palette.raised,
+                  gap: 4,
+                  alignItems: "center",
+                }}
+              >
+                <Text
+                  style={{
+                    color: waitClock.expired ? "#C4482D" : palette.ink,
+                    fontSize: 28,
+                    fontWeight: "800",
+                    fontVariant: ["tabular-nums"],
+                    letterSpacing: 1,
+                  }}
+                >
+                  {waitClock.expired ? "00:00" : waitClock.clock}
+                </Text>
+                <Text style={{ color: waitClock.expired ? "#C4482D" : palette.muted, textAlign: "center" }}>
+                  {waitClock.expired
+                    ? `Free wait ended · waiting may bill ${naira(waitClock.waitPerMinute)}/min`
+                    : "Free wait left before the trip starts"}
+                </Text>
+              </View>
+            ) : null}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <DriverFace name={driver.name} photo={driver.photo} />
               <View style={{ flex: 1, gap: 2 }}>
@@ -403,10 +685,98 @@ export default function Trip() {
                 {trip.along ? (
                   <Text style={{ color: palette.muted }} numberOfLines={1}>
                     Along · {trip.seatsTaken ?? 1}/{trip.seatsTotal ?? 3} seats · distance share
+                    {typeof trip.seatIndex === "number" && trip.seatIndex >= 0
+                      ? ` · ${seatLabel(trip.seatIndex)}`
+                      : ""}
                   </Text>
                 ) : null}
               </View>
             </View>
+            {alongSplit && trip.along ? (
+              <View
+                style={{
+                  padding: 12,
+                  borderRadius: 14,
+                  backgroundColor: palette.accentSoft,
+                  borderWidth: 1,
+                  borderColor: palette.accent,
+                  gap: 8,
+                }}
+              >
+                <Text style={{ color: palette.ink, fontWeight: "800" }}>
+                  {alongSplit.seatLabel} · approve a new rider?
+                </Text>
+                <Text style={{ color: palette.muted, lineHeight: 20 }}>
+                  {alongSplit.newRiderName} wants an open seat
+                  {alongSplit.newRiderKm ? ` (${alongSplit.newRiderKm.toFixed(1)} km)` : ""}. Your
+                  share drops from {naira(alongSplit.currentFare)} to{" "}
+                  {naira(alongSplit.proposedFare)}. The driver can only accept them after you agree.
+                </Text>
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Mini
+                      label={alongSplitBusy ? "…" : "Decline"}
+                      onPress={() => {
+                        if (alongSplitBusy || !trip) return;
+                        setAlongSplitBusy(true);
+                        void api(`/rides/${encodeURIComponent(trip.id)}/along-split`, {
+                          method: "POST",
+                          body: JSON.stringify({
+                            accept: false,
+                            joiningRideId: alongSplit.joiningRideId,
+                          }),
+                        })
+                          .catch(() => undefined)
+                          .finally(() => {
+                            setAlongSplit(null);
+                            setAlongSplitBusy(false);
+                          });
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Mini
+                      label={alongSplitBusy ? "…" : `Accept ${naira(alongSplit.proposedFare)}`}
+                      onPress={() => {
+                        if (alongSplitBusy || !trip) return;
+                        setAlongSplitBusy(true);
+                        void api<{ fare?: number; pending?: boolean }>(
+                          `/rides/${encodeURIComponent(trip.id)}/along-split`,
+                          {
+                            method: "POST",
+                            body: JSON.stringify({
+                              accept: true,
+                              proposedFare: alongSplit.proposedFare,
+                              joiningRideId: alongSplit.joiningRideId,
+                            }),
+                          },
+                        )
+                          .then((row) => {
+                            if (row?.pending) {
+                              addNotice(
+                                "Share approved",
+                                "Waiting for the other rider on this car to approve too.",
+                              );
+                              setAlongSplit(null);
+                              return;
+                            }
+                            const fare = Number(row?.fare) || alongSplit.proposedFare;
+                            patchTrip({
+                              fare,
+                              fareTalk: "agreed",
+                              seatsTaken: alongSplit.seatsTaken ?? trip.seatsTaken,
+                              seatsTotal: alongSplit.capacity ?? trip.seatsTotal,
+                            });
+                            setAlongSplit(null);
+                          })
+                          .catch(() => undefined)
+                          .finally(() => setAlongSplitBusy(false));
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
+            ) : null}
             {trip.fareTalk === "waiting" ? (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: palette.ink, fontWeight: "700" }}>
@@ -415,39 +785,122 @@ export default function Trip() {
                 <Mini label="Accept new fare" onPress={acceptFare} />
               </View>
             ) : null}
-            {trip.stage === "arrived" && pin ? (
-              <View style={{ padding: 12, borderRadius: 14, backgroundColor: palette.raised }}>
-                <Text style={{ color: palette.ink, fontWeight: "700", fontSize: 28, letterSpacing: 6 }}>{pin}</Text>
-                <Text style={{ color: palette.muted }}>Show this PIN to your driver before the trip starts. It stays on this screen.</Text>
+            {trip.stage === "arrived" ? (
+              <View style={{ padding: 12, borderRadius: 14, backgroundColor: palette.raised, gap: 4, alignItems: "center" }}>
+                <Text style={{ color: palette.muted, fontSize: 12, fontWeight: "700", letterSpacing: 0.6 }}>PICKUP CODE</Text>
+                <Text style={{ color: palette.ink, fontWeight: "800", fontSize: 36, letterSpacing: 8 }}>
+                  {pin || "····"}
+                </Text>
+                <Text style={{ color: palette.muted, textAlign: "center" }}>
+                  Match this code with your driver before the trip starts.
+                </Text>
               </View>
             ) : null}
             <View style={{ flexDirection: "row", justifyContent: "space-between", paddingTop: 2 }}>
               <RideAction label="Call" wash={palette.accent} ring={brand.lemon} onPress={callDriver}>
                 <CallMark color={palette.accentInk} />
               </RideAction>
-              <RideAction label="Share" wash={palette.accentSoft} ring={palette.line} onPress={() => void Share.share({ message: `Rapyd Ryd trip with ${driver.name}. ${trip.pickup.label} to ${trip.dropoff.label}.` })}>
+              <RideAction label="Share" wash={palette.accentSoft} ring={palette.line} onPress={() => void shareRide()}>
                 <ShareMark color={palette.accent} />
               </RideAction>
               <RideAction label={open ? "Hide" : "Details"} wash={open ? palette.accent : palette.raised} ring={open ? palette.accent : palette.line} onPress={() => setOpen((value) => !value)}>
                 <DetailsMark color={open ? palette.accentInk : palette.ink} />
               </RideAction>
             </View>
-            {trip.stage !== "on_trip" ? (
-              <Pressable
-                onPress={() => {
-                  publishRide("ride:cancel", { id: trip.id });
-                  finishTrip("cancelled");
-                  void clearTripPin();
-                  router.replace("/home");
-                }}
-                style={{ minHeight: 36, alignItems: "center", justifyContent: "center" }}
-              >
-                <Text style={{ color: "#C4482D", fontWeight: "700" }}>Cancel · {naira(pricing.cancellationFee)} after a driver is assigned.</Text>
-              </Pressable>
-            ) : null}
+            <Pressable
+              onPress={() => setCancelOpen(true)}
+              style={{ minHeight: 36, alignItems: "center", justifyContent: "center" }}
+            >
+              <Text style={{ color: "#C4482D", fontWeight: "700" }}>
+                {trip.stage === "on_trip" ? "End trip here" : "Cancel trip"}
+              </Text>
+            </Pressable>
           </Rise>
         </View>
       </View>
+
+      <CancelReasonSheet
+        open={cancelOpen}
+        busy={cancelling}
+        midTrip={trip.stage === "on_trip"}
+        fareHint={
+          trip.stage === "on_trip"
+            ? (() => {
+                const here = marker || coords || trip.pickup;
+                const km = Math.max(
+                  0.2,
+                  kmBetween(trip.pickup, {
+                    latitude: here.latitude,
+                    longitude: here.longitude,
+                  }),
+                );
+                const mins = Math.max(1, Math.round((km / 25) * 60));
+                const parts = estimateFare(km, trip.classId, "", mins);
+                const fare = Math.min(trip.fare, parts.quote);
+                return `About ${naira(fare)} for ~${km.toFixed(1)} km so far · driver keeps this`;
+              })()
+            : undefined
+        }
+        onClose={() => setCancelOpen(false)}
+        onConfirm={(reason) => {
+          const rideId = trip.id;
+          const midTrip = trip.stage === "on_trip";
+          setCancelling(true);
+          publishRide("ride:cancel", { id: rideId, note: reason });
+
+          const settleLocal = (fare?: number, actualKm?: number) => {
+            setCancelling(false);
+            setCancelOpen(false);
+            const here = marker || coords || trip.pickup;
+            const km =
+              actualKm ??
+              Math.max(
+                0.2,
+                kmBetween(trip.pickup, {
+                  latitude: here.latitude,
+                  longitude: here.longitude,
+                }),
+              );
+            const mins = Math.max(1, Math.round((km / 25) * 60));
+            const localFare =
+              fare ??
+              Math.min(trip.fare, estimateFare(km, trip.classId, "", mins).quote);
+            finishTrip("cancelled", { fare: localFare, km, minutes: mins });
+            void clearTripPin();
+            if (midTrip) {
+              addNotice(
+                "Trip ended early",
+                `${naira(localFare)} for ~${km.toFixed(1)} km · paid to your driver.`,
+              );
+              router.replace("/summary");
+              return;
+            }
+            router.replace("/home");
+          };
+
+          if (hasApi() && !trip.sample) {
+            void api<{
+              fare?: number;
+              actualKm?: number | null;
+              earnings?: number;
+            }>(`/rides/${encodeURIComponent(rideId)}/stage`, {
+              method: "POST",
+              body: JSON.stringify({ status: "cancelled", note: reason }),
+            })
+              .then((body) => {
+                settleLocal(
+                  Number.isFinite(body?.fare) ? Number(body?.fare) : undefined,
+                  body?.actualKm != null && Number.isFinite(body.actualKm)
+                    ? Number(body.actualKm)
+                    : undefined,
+                );
+              })
+              .catch(() => settleLocal());
+            return;
+          }
+          settleLocal();
+        }}
+      />
 
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close details" onPress={() => setOpen(false)} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "flex-end" }}>

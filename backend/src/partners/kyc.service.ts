@@ -225,6 +225,32 @@ export class KycService {
     return payload;
   }
 
+  /** Admin-only live Dojah NIN lookup. The NIN is not stored. */
+  async lookupNinForAdmin(ninRaw: string) {
+    const nin = String(ninRaw || '').replace(/\D/g, '');
+    if (!/^\d{11}$/.test(nin)) {
+      throw new BadRequestException('Enter a valid 11-digit NIN.');
+    }
+    const result = await this.dojah.lookupNin(nin);
+    const found = Boolean(
+      result.firstName.trim() ||
+        result.lastName.trim() ||
+        result.birthdate.trim(),
+    );
+    return {
+      found,
+      status: found ? 'verified' : 'not_found',
+      masked: maskNin(nin),
+      firstName: result.firstName || undefined,
+      middleName: result.middleName || undefined,
+      lastName: result.lastName || undefined,
+      gender: result.gender || undefined,
+      birthdate: result.birthdate || undefined,
+      provider: 'dojah',
+      checkedAt: Date.now(),
+    };
+  }
+
   /** Automated NIN + face checks are on by default when Dojah is configured. */
   private autoVerifyEnabled() {
     if (this.config.get<string>('KYC_AUTO_VERIFY') === 'false') return false;

@@ -1,66 +1,101 @@
-import { useEffect, useMemo } from "react";
-import { ThemeProvider as NavigationThemeProvider, router } from "expo-router";
-import { NativeTabs } from "expo-router/native-tabs";
+import { useEffect } from "react";
+import { Ionicons } from "@expo/vector-icons";
+import { Tabs, router } from "expo-router";
 import { usePalette } from "../../theme/Theme";
 import { useCustomerStore } from "../../store/useCustomerStore";
-import { refreshSession } from "../../lib/session";
-import { iosMajorVersion, navigationTheme, tabBarSurface, tabLabel, tabTint } from "../../lib/nativeTabs";
+import { clearAccount, ensureSession, readToken } from "../../lib/session";
+import { clearAuthDraft } from "../../lib/authDraft";
+import { useLiveLocation } from "../../hooks/useLiveLocation";
 
+/** Expo Router 58+: prefer `anchor` over deprecated `initialRouteName`. */
+export const unstable_settings = {
+  anchor: "home",
+};
+
+/**
+ * JS Tabs (not NativeTabs). Expo Router 58 NativeTabs can resolve the first
+ * tab href back to `/` and render a blank screen after sign-in / sign-up —
+ * especially on Android.
+ */
 export default function AppTabs() {
   const palette = usePalette();
   const signOut = useCustomerStore((s) => s.signOut);
-  const theme = useMemo(() => navigationTheme(palette), [palette]);
-  const tint = useMemo(() => tabTint(palette), [palette]);
-  const label = useMemo(() => tabLabel(palette), [palette]);
-  const surface = useMemo(() => tabBarSurface(palette), [palette]);
+  useLiveLocation(true);
 
   useEffect(() => {
-    void refreshSession()
-      .then((ok) => {
-        if (!ok) {
-          signOut();
-          router.replace("/welcome");
-        }
+    let alive = true;
+    void ensureSession()
+      .then(async (ok) => {
+        if (!alive || ok) return;
+        const token = await readToken();
+        if (!alive || token) return;
+        clearAuthDraft();
+        await clearAccount();
+        signOut();
+        router.replace("/welcome");
       })
       .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
   }, [signOut]);
 
   return (
-    <NavigationThemeProvider value={theme}>
-      <NativeTabs
-        preferredPlacement="automatic"
-        tintColor={tint}
-        iconColor={{ default: label, selected: tint }}
-        labelStyle={{
-          default: { color: label, fontSize: 10, fontWeight: "600" },
-          selected: { color: tint, fontSize: 10, fontWeight: "600" },
+    <Tabs
+      backBehavior="initialRoute"
+      screenOptions={{
+        headerShown: false,
+        tabBarActiveTintColor: palette.accent,
+        tabBarInactiveTintColor: palette.muted,
+        tabBarStyle: {
+          backgroundColor: palette.paper,
+          borderTopColor: palette.line,
+          borderTopWidth: 1,
+        },
+        tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
+        sceneStyle: { backgroundColor: palette.bg },
+      }}
+    >
+      <Tabs.Screen
+        name="home"
+        options={{
+          title: "Home",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="map" size={size} color={String(color)} />
+          ),
         }}
-        {...surface}
-        {...(iosMajorVersion() >= 26 ? { minimizeBehavior: "automatic" as const } : null)}
-      >
-        <NativeTabs.Trigger name="home" contentStyle={{ backgroundColor: palette.bg }}>
-          <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
-          <NativeTabs.Trigger.Icon sf={{ default: "map", selected: "map.fill" }} md="map" />
-        </NativeTabs.Trigger>
-        <NativeTabs.Trigger name="trips" contentStyle={{ backgroundColor: palette.bg }}>
-          <NativeTabs.Trigger.Label>Trips</NativeTabs.Trigger.Label>
-          <NativeTabs.Trigger.Icon sf={{ default: "clock", selected: "clock.fill" }} md="schedule" />
-        </NativeTabs.Trigger>
-        <NativeTabs.Trigger name="wallet" contentStyle={{ backgroundColor: palette.bg }}>
-          <NativeTabs.Trigger.Label>Wallet</NativeTabs.Trigger.Label>
-          <NativeTabs.Trigger.Icon
-            sf={{ default: "creditcard", selected: "creditcard.fill" }}
-            md="account_balance_wallet"
-          />
-        </NativeTabs.Trigger>
-        <NativeTabs.Trigger name="support" contentStyle={{ backgroundColor: palette.bg }}>
-          <NativeTabs.Trigger.Label>Support</NativeTabs.Trigger.Label>
-          <NativeTabs.Trigger.Icon
-            sf={{ default: "bubble.left.and.bubble.right", selected: "bubble.left.and.bubble.right.fill" }}
-            md="chat"
-          />
-        </NativeTabs.Trigger>
-      </NativeTabs>
-    </NavigationThemeProvider>
+      />
+      <Tabs.Screen
+        name="trips"
+        options={{
+          title: "Trips",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="time-outline" size={size} color={String(color)} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="wallet"
+        options={{
+          title: "Wallet",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="wallet-outline" size={size} color={String(color)} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="support"
+        options={{
+          title: "Support",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons
+              name="chatbubbles-outline"
+              size={size}
+              color={String(color)}
+            />
+          ),
+        }}
+      />
+    </Tabs>
   );
 }

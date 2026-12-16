@@ -1,6 +1,7 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { usePalette } from "../../theme/Theme";
+import { Text } from "../ui/Typography";
 
 type TabBarProps = {
   state: { index: number; routes: { key: string; name: string; params?: object }[] };

@@ -2,6 +2,8 @@ import type { SubscriptionPlan } from './subscription.types';
 
 /** Stored in app_kv so the admin desk can change price and length without a deploy. */
 export const SUBSCRIPTION_PLANS_KEY = 'driver_subscription_plans';
+/** One-time flag: hide all launch plans on existing databases. */
+export const SUBSCRIPTION_PLANS_HIDDEN_KEY = 'driver_subscription_plans_hidden_v1';
 
 export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   {
@@ -11,7 +13,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     days: 1,
     interval: 'day',
     perk: 'One day online. No commission on fares.',
-    active: true,
+    active: false,
   },
   {
     id: 'p_care',
@@ -20,7 +22,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     days: 7,
     interval: 'week',
     perk: 'Seven days online. No commission on fares.',
-    active: true,
+    active: false,
   },
   {
     id: 'p_pro',
@@ -29,7 +31,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     days: 30,
     interval: 'month',
     perk: 'Thirty days online. Best value for full-time drivers.',
-    active: true,
+    active: false,
   },
   {
     id: 'p_quarter',
@@ -38,7 +40,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     days: 90,
     interval: 'quarter',
     perk: 'Ninety days online, paid once a quarter.',
-    active: true,
+    active: false,
   },
   {
     id: 'p_year',
@@ -47,7 +49,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     days: 365,
     interval: 'year',
     perk: 'A full year online at the lowest daily rate.',
-    active: true,
+    active: false,
   },
 ];
 

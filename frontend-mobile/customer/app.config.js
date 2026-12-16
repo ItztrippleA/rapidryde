@@ -6,6 +6,12 @@ const mapsKey =
   process.env.GOOGLE_MAPS_API_KEY ||
   "";
 
+const placesKey =
+  process.env.EXPO_PUBLIC_GOOGLE_PLACES_KEY ||
+  process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY ||
+  mapsKey ||
+  "";
+
 module.exports = {
   expo: {
     ...appJson.expo,
@@ -25,8 +31,14 @@ module.exports = {
         },
       },
     },
+    extra: {
+      ...(appJson.expo.extra || {}),
+      googlePlacesApiKey: placesKey,
+      googleMapsApiKey: mapsKey,
+    },
     plugins: (appJson.expo.plugins || []).map((plugin) => {
-      if (Array.isArray(plugin) && plugin[0] === "react-native-maps") {
+      const name = Array.isArray(plugin) ? plugin[0] : plugin;
+      if (name === "react-native-maps") {
         return [
           "react-native-maps",
           {

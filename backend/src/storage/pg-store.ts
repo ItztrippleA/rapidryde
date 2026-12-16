@@ -2422,6 +2422,105 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /** Latest Paystack payment for a ride (used to reuse an open checkout). */
+  async getLatestRidePayment(
+    rideId: string,
+    provider = 'paystack',
+  ): Promise<PaymentRecord | null> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM payments
+       WHERE ride_id = $1 AND provider = $2 AND raw->>'purpose' = 'ride_payment'
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [rideId, provider],
+    );
+    return rows[0] ? this.mapPayment(rows[0]) : null;
+  }
+
+  /**
+   * Mark a ride's Paystack payment successful and update the ride in one
+   * transaction. Confirm and webhook can race: only the first caller settles
+   * the ride. A second successful charge is recorded as a duplicate for refund
+   * without overwriting the first settlement.
+   */
+  async settleRidePaymentAtomic(opts: {
+    paymentId: string;
+    paymentRef: string;
+    paymentRaw: Record<string, unknown>;
+    rideId: string;
+    ridePatch: Partial<RideSession>;
+    now: number;
+  }): Promise<{
+    outcome: 'settled' | 'already' | 'duplicate' | 'missing' | 'ride_missing';
+    ride: RideSession | null;
+  }> {
+    return this.withTx(async (client) => {
+      const payment = await client.query(
+        `SELECT * FROM payments WHERE id = $1 FOR UPDATE`,
+        [opts.paymentId],
+      );
+      if (!payment.rows[0]) {
+        return { outcome: 'missing' as const, ride: null };
+      }
+      if (payment.rows[0].status === 'succeeded') {
+        const existing = await client.query(
+          `SELECT payload FROM rides WHERE id = $1`,
+          [opts.rideId],
+        );
+        return {
+          outcome: 'already' as const,
+          ride: existing.rows[0]
+            ? normalizeRide(existing.rows[0].payload as never)
+            : null,
+        };
+      }
+
+      const rideRow = await client.query(
+        `SELECT payload FROM rides WHERE id = $1 FOR UPDATE`,
+        [opts.rideId],
+      );
+      if (!rideRow.rows[0]) {
+        return { outcome: 'ride_missing' as const, ride: null };
+      }
+      const ride = normalizeRide(rideRow.rows[0].payload as never);
+
+      const paidReference =
+        ride.paymentRef || ride.paymentSettlement?.reference || null;
+      if (ride.paymentStatus === 'paid' && paidReference !== opts.paymentRef) {
+        const duplicateRaw = {
+          ...opts.paymentRaw,
+          duplicateRidePayment: true,
+          duplicateOf: paidReference,
+        };
+        await client.query(
+          `UPDATE payments
+           SET status = 'succeeded', raw = $2::jsonb, updated_at = $3
+           WHERE id = $1`,
+          [opts.paymentId, JSON.stringify(duplicateRaw), opts.now],
+        );
+        return { outcome: 'duplicate' as const, ride };
+      }
+
+      const next = normalizeRide({
+        ...ride,
+        ...opts.ridePatch,
+        updatedAt: opts.now,
+      } as never);
+      await client.query(
+        `UPDATE rides
+         SET payload = $2::jsonb, status = $3, updated_at = $4
+         WHERE id = $1`,
+        [opts.rideId, JSON.stringify(next), next.status, opts.now],
+      );
+      await client.query(
+        `UPDATE payments
+         SET status = 'succeeded', raw = $2::jsonb, updated_at = $3
+         WHERE id = $1`,
+        [opts.paymentId, JSON.stringify(opts.paymentRaw), opts.now],
+      );
+      return { outcome: 'settled' as const, ride: next };
+    });
+  }
+
   async getPaymentByRef(reference: string): Promise<PaymentRecord | null> {
     const { rows } = await this.pool.query(
       `SELECT * FROM payments WHERE provider_ref = $1 LIMIT 1`,

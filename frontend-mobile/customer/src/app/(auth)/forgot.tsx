@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Text } from "react-native";
+
 import { router } from "expo-router";
 import { Screen } from "../../components/ui/Screen";
 import { Field } from "../../components/ui/Field";
@@ -8,6 +8,7 @@ import { usePalette } from "../../theme/Theme";
 import { formatNigerian, normalizeNigerian } from "../../lib/phone";
 import { api, ApiError, hasApi } from "../../lib/api";
 import { authDraft } from "../../lib/authDraft";
+import { Text } from "../../components/ui/Typography";
 
 export default function Forgot() {
   const palette = usePalette();

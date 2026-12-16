@@ -306,6 +306,15 @@ export class UsersService {
       identityStatus: identity.status || 'missing',
       maskedNin: identity.maskedNin || null,
       slipUrl: identity.slipUrl || null,
+      provider: identity.provider || null,
+      verifiedAt: identity.verifiedAt || null,
+      failureReason: identity.failureReason || null,
+      matchConfidence:
+        typeof identity.matchConfidence === 'number'
+          ? identity.matchConfidence
+          : null,
+      slipAttached: Boolean(identity.slipAttached),
+      consented: Boolean(identity.consented),
       status: accountStatus,
       rating: 5,
       trips: 0,

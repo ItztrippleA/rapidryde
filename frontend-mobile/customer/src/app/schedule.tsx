@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Screen } from "../components/ui/Screen";
@@ -9,6 +9,7 @@ import { useCustomerStore } from "../store/useCustomerStore";
 import { SCHEDULE_AHEAD_DAYS } from "../lib/fare";
 import { naira, whenLabel } from "../lib/format";
 import { remindPickup } from "../services/device";
+import { Text } from "../components/ui/Typography";
 
 const LEAD_MS = 15 * 60 * 1000;
 const SLOT_MS = 30 * 60 * 1000;

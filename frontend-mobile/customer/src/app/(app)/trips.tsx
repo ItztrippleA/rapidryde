@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Screen } from "../../components/ui/Screen";
@@ -8,6 +8,8 @@ import { usePalette } from "../../theme/Theme";
 import { useCustomerStore, type CustomerTrip } from "../../store/useCustomerStore";
 import { naira, whenLabel } from "../../lib/format";
 import { backfillGenericPlaceLabels, isGenericPlaceLabel } from "../../lib/places";
+import { isOpenCustomerTrip, pathForOpenTrip } from "../../lib/openTrip";
+import { Text } from "../../components/ui/Typography";
 
 export default function Trips() {
   const palette = usePalette();
@@ -76,12 +78,19 @@ export default function Trips() {
             </Pressable>
             <Pressable
               onPress={() => {
+                const live = useCustomerStore.getState().trip;
+                if (isOpenCustomerTrip(live)) {
+                  router.replace(pathForOpenTrip(live));
+                  return;
+                }
                 startTrip(item.dropoff, item.pickup);
                 router.push("/book");
               }}
               style={{ marginTop: 10, minHeight: 40, borderRadius: 12, backgroundColor: palette.accent, alignItems: "center", justifyContent: "center" }}
             >
-              <Text style={{ color: palette.accentInk, fontWeight: "800" }}>Book this destination</Text>
+              <Text style={{ color: palette.accentInk, fontWeight: "800" }}>
+                {isOpenCustomerTrip(trip) ? "Open current trip" : "Book this destination"}
+              </Text>
             </Pressable>
           </View>
         ))

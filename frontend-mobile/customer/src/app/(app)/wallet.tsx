@@ -1,4 +1,5 @@
-import { Text, View } from "react-native";
+import { useEffect } from "react";
+import { View } from "react-native";
 import { router } from "expo-router";
 import { Screen } from "../../components/ui/Screen";
 import { Rise } from "../../components/ui/Rise";
@@ -6,12 +7,18 @@ import { Button } from "../../components/ui/Button";
 import { usePalette } from "../../theme/Theme";
 import { useCustomerStore } from "../../store/useCustomerStore";
 import { naira, todayKey } from "../../lib/format";
+import { Text } from "../../components/ui/Typography";
 
 export default function Wallet() {
   const palette = usePalette();
   const wallet = useCustomerStore((s) => s.wallet);
   const pending = useCustomerStore((s) => s.pending);
   const ledger = useCustomerStore((s) => s.ledger);
+  const hydrateWallet = useCustomerStore((s) => s.hydrateWallet);
+
+  useEffect(() => {
+    void hydrateWallet();
+  }, [hydrateWallet]);
   const credits = ledger.filter((row) => row.amount > 0).reduce((sum, row) => sum + row.amount, 0);
   const spent = ledger.filter((row) => row.amount < 0).reduce((sum, row) => sum + Math.abs(row.amount), 0);
   const days = Array.from({ length: 7 }, (_, index) => {

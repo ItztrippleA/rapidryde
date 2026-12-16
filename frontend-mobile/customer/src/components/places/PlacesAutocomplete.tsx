@@ -9,6 +9,7 @@ import {
 import { placesKey } from "../../lib/api";
 import type { Place } from "../../lib/places";
 import { usePalette } from "../../theme/Theme";
+import { font } from "../../theme/fonts";
 
 type Props = {
   placeholder: string;
@@ -91,7 +92,7 @@ export function PlacesAutocomplete({ placeholder, autoFocus, origin, predefined 
           backgroundColor: "transparent",
           color: palette.ink,
           fontSize: 16,
-          fontWeight: "700",
+          fontFamily: font.bold,
         },
         listView: {
           backgroundColor: palette.paper,
@@ -107,8 +108,8 @@ export function PlacesAutocomplete({ placeholder, autoFocus, origin, predefined 
           paddingHorizontal: 12,
         },
         separator: { backgroundColor: palette.line, height: StyleSheet.hairlineWidth },
-        description: { color: palette.ink, fontWeight: "600" },
-        predefinedPlacesDescription: { color: palette.accent, fontWeight: "700" },
+        description: { color: palette.ink, fontFamily: font.semibold },
+        predefinedPlacesDescription: { color: palette.accent, fontFamily: font.bold },
       }}
     />
   );

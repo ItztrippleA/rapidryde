@@ -1,8 +1,9 @@
-import { Linking, Text } from "react-native";
+import { Linking } from "react-native";
 import { router } from "expo-router";
 import { Screen } from "../components/ui/Screen";
 import { Button } from "../components/ui/Button";
 import { usePalette } from "../theme/Theme";
+import { Text } from "../components/ui/Typography";
 
 const supportPhone = "+2347007293743";
 

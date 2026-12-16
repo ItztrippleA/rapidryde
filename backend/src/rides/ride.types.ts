@@ -22,6 +22,29 @@ export type RideStatus =
 
 export type PaymentMethod = 'cash' | 'wallet' | 'card' | 'transfer';
 
+/** Customer payment state for Paystack-settled rides (card / transfer). */
+export type RidePaymentStatus = 'unpaid' | 'pending' | 'paid';
+
+export type RidePaymentSettlement = {
+  provider: 'paystack';
+  reference: string;
+  driverId: string;
+  subaccountCode: string;
+  subaccountName: string;
+  /** Total customer payment in naira. */
+  amount: number;
+  /** Driver share sent to their Paystack subaccount in naira. */
+  driverShare: number;
+  /** Platform share kept from the customer payment in naira. */
+  platformShare: number;
+  /** Promo shortfall credited to the driver wallet by the platform, in naira. */
+  promoTopUp: number;
+  channel: string | null;
+  paystackFee: number | null;
+  verifiedAt: number;
+  settledAt: number;
+};
+
 export type GeoPoint = {
   latitude: number;
   longitude: number;
@@ -89,6 +112,14 @@ export type RideSession = {
   classLabel: string;
   status: RideStatus;
   payment: PaymentMethod;
+  /** Paystack checkout state. Cash and wallet rides stay `unpaid` here. */
+  paymentStatus: RidePaymentStatus;
+  /** Paystack reference for the active or successful checkout. */
+  paymentRef: string | null;
+  paidAt: number | null;
+  paymentChannel: string | null;
+  /** Verified Paystack split details for a paid ride. */
+  paymentSettlement: RidePaymentSettlement | null;
 
   customerId: string;
   customer: RideParty;
@@ -229,6 +260,15 @@ export function normalizeRide(
     classLabel: raw.classLabel || 'Ryde',
     status: (raw.status as RideStatus) || 'searching',
     payment: raw.payment || 'cash',
+    paymentStatus: (['unpaid', 'pending', 'paid'] as const).includes(
+      raw.paymentStatus as RidePaymentStatus,
+    )
+      ? (raw.paymentStatus as RidePaymentStatus)
+      : 'unpaid',
+    paymentRef: raw.paymentRef ?? null,
+    paidAt: raw.paidAt ?? null,
+    paymentChannel: raw.paymentChannel ?? null,
+    paymentSettlement: raw.paymentSettlement ?? null,
     customerId: raw.customerId || '',
     customer: raw.customer || emptyParty(raw.customerId || ''),
     driverId: raw.driverId ?? null,

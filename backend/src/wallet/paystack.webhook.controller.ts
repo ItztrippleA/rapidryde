@@ -11,6 +11,7 @@ import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { PaystackService } from './paystack.service';
+import { RidePaymentsService } from './ride-payments.service';
 import { WalletService } from './wallet.service';
 
 /**
@@ -22,6 +23,7 @@ export class PaystackWebhookController {
   constructor(
     private readonly wallet: WalletService,
     private readonly subscriptions: SubscriptionsService,
+    private readonly ridePayments: RidePaymentsService,
     private readonly paystack: PaystackService,
   ) {}
 
@@ -50,6 +52,7 @@ export class PaystackWebhookController {
     // ignores payments it does not own, so metadata shape cannot misroute one.
     await this.wallet.handleWebhook(event);
     await this.subscriptions.handleWebhook(event);
+    await this.ridePayments.handleWebhook(event);
     return { received: true };
   }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Platform, Text, TextInput, View } from "react-native";
+import { Platform, View, type TextInputInstance } from "react-native";
 import { usePalette } from "../../theme/Theme";
+import { Text, TextInput } from "./Typography";
 
 /**
  * 6-digit OTP boxes with iOS/Android SMS autofill.
@@ -19,7 +20,7 @@ export function OtpInput({
   error?: string;
 }) {
   const palette = usePalette();
-  const refs = useRef<Array<TextInput | null>>([]);
+  const refs = useRef<Array<TextInputInstance | null>>([]);
   const [focused, setFocused] = useState(0);
   const lastComplete = useRef("");
 
@@ -101,7 +102,7 @@ export function OtpInput({
               color: palette.ink,
               backgroundColor: palette.raised,
               borderWidth: 1,
-              borderColor: error ? "#C4482D" : focused === index ? palette.accent : palette.line,
+              borderColor: error ? "#C4482D" : focused === index ? palette.accent : palette.fieldLine,
             }}
           />
         ))}

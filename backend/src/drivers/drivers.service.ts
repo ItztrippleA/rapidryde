@@ -647,8 +647,15 @@ export class DriversService {
       },
       bank: {
         bankName: textField(bank.bankName, bank.name),
+        bankCode: textField(bank.bankCode),
         maskedAccount: textField(bank.maskedAccount, bank.accountLast4),
+        accountName: textField(bank.accountName, bank.resolvedName),
+        subaccountCode: textField(bank.subaccountCode),
+        payoutStatus: bank.subaccountCode
+          ? 'ready'
+          : textField(bank.status, 'missing'),
         status: textField(bank.status, 'missing'),
+        verifiedAt: bank.verifiedAt ?? null,
       },
       emergency: {
         name: textField(emergency.name, emergency.emergencyName),

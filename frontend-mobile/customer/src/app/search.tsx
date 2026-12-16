@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Animated, {
@@ -21,6 +21,7 @@ import { backfillGenericPlaceLabels, isGenericPlaceLabel, resolvePinnedPlace, re
 import type { Pin } from "../lib/geo";
 import { CityMap } from "../components/map/CityMap";
 import { PlacesAutocomplete, placesAutocompleteReady } from "../components/places/PlacesAutocomplete";
+import { Text } from "../components/ui/Typography";
 
 /** Pin column height from label top through stem tip (ground shadow sits on tip). */
 const PIN_STACK = 92;
@@ -87,7 +88,12 @@ export default function Search() {
   const [locateError, setLocateError] = useState("");
   /** Bump so CityMap remounts / recenters when GPS jumps the pin. */
   const [mapSeed, setMapSeed] = useState(0);
+  /** Once the rider drags the map or taps "use my position", stop re-seeding
+   *  the pin from store coords — that used to snap the pin back to the old
+   *  pickup and confirm the wrong spot. */
+  const pinOwned = useRef(false);
   useEffect(() => {
+    if (pinOwned.current) return;
     setPin(initial);
   }, [initial.latitude, initial.longitude, target, streetZoom]);
   useEffect(() => {
@@ -143,14 +149,18 @@ export default function Search() {
   const pinColor = kind === "pickup" ? brand.lemonDeep : kind === "stop" ? brand.gold : brand.orange;
   const pinInk = kind === "drop" ? "#FFFFFF" : "#1A140C";
   const pinIcon = kind === "pickup" ? "navigate" : kind === "stop" ? "ellipsis-horizontal" : "flag";
-  /** Search bar block sits under the status bar; pin tip sits just below it, top-center. */
+  /** Search bar block sits under the status bar. */
   const searchBarBottom = insets.top + 8 + 64;
-  const pinTop = searchBarBottom + 12;
+  /** The result sheet reserves the bottom ~40%, so the pin is centred in the map area above it. */
+  const pickBottomPad = Math.round(height * 0.4 + insets.bottom);
+  const pinTop = Math.max(
+    searchBarBottom + 8,
+    Math.round((searchBarBottom + (height - pickBottomPad)) / 2 - PIN_STACK),
+  );
   const pickPoint = useMemo(
     () => ({ x: width / 2, y: pinTop + PIN_STACK }),
     [pinTop, width],
   );
-  const pickBottomPad = Math.round(height * 0.4 + insets.bottom);
 
   async function choose(place: Place) {
     remember(place);
@@ -164,6 +174,12 @@ export default function Search() {
       router.back();
       return;
     }
+    // A fresh destination starts a new plan: send the rider back to the pickup
+    // it was seeded with so they can confirm it before fares are quoted.
+    if (target === "dropoff") {
+      router.replace({ pathname: "/book", params: { pickupCheck: "1" } });
+      return;
+    }
     router.replace("/book");
   }
 
@@ -173,16 +189,17 @@ export default function Search() {
     setLocateError("");
     try {
       // Lat/lng from Expo Location (or emulator fallback). Label is reverse-geocode only.
-      const fix = await readDevicePosition(6_000, coords);
+      const fix = await readDevicePosition(8_000, null, { precise: true });
       if (!fix.ok) {
         setLocateError(
           fix.reason === "denied"
             ? "Allow location access in Settings, then try again."
-            : "Could not read your position. Check GPS and try again.",
+            : "Couldn't get a precise fix. Turn on GPS or step outside, then try again.",
         );
         return;
       }
       const here = fix.pin;
+      pinOwned.current = true;
       setCoords(here);
       setPin(here);
       setMapSeed((value) => value + 1);
@@ -213,6 +230,7 @@ export default function Search() {
         pickBottomPad={pickBottomPad}
         onDragStart={raisePin}
         onDrag={(next) => {
+          pinOwned.current = true;
           setPin(next);
           setLocateError("");
           dropPin();
@@ -327,7 +345,7 @@ export default function Search() {
           {pinLabel || "Finding this place…"}
         </Text>
         <Text style={{ color: palette.muted, fontSize: 12, lineHeight: 18 }}>
-          Move the map — the pin stays at the top. Stop when it sits on your {target === "pickup" ? "pickup" : target === "stop" ? "stop" : "destination"}.
+          Move the map — the pin stays in the middle. Stop when it sits on your {target === "pickup" ? "pickup" : target === "stop" ? "stop" : "destination"}.
         </Text>
         {target === "pickup" || target === "home" || target === "work" ? (
           <View style={{ gap: 4 }}>

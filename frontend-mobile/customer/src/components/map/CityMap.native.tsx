@@ -1,95 +1,153 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from "react-native-maps";
-import Svg, { Ellipse, Path, Rect } from "react-native-svg";
 import { Ionicons } from "@expo/vector-icons";
+import Svg, { Ellipse, Path, Rect } from "react-native-svg";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { usePalette } from "../../theme/Theme";
 import { brand } from "../../theme/tokens";
-import { kmBetween, type Pin } from "../../lib/geo";
-import { bearing, type NearbyCar } from "../../lib/dummy";
-import { fetchRoutePath } from "../../lib/routing";
+import {
+  chaseFocus,
+  distanceToPathKm,
+  headingAlongPath,
+  kmBetween,
+  remainingStops,
+  resolveHeading,
+  trimPathAhead,
+  type Pin,
+} from "../../lib/geo";
+import type { NearbyCar } from "../../lib/dummy";
+import { fetchRoutePath, isRoadPath } from "../../lib/routing";
+import { Text } from "../ui/Typography";
+
+export type CityMapHandle = {
+  recenter: () => void;
+};
 
 const ABUJA = { latitude: 9.0765, longitude: 7.3986 };
 
 /**
- * Google on Android. Apple Maps on iOS — PROVIDER_GOOGLE crashes Fabric when the
- * Google Maps iOS pod isn’t in the installed binary (Expo config key alone is not enough).
+ * Google Maps on iOS + Android when a Maps key is present (EAS production embeds it).
+ * Without a key, fall back to the platform default so MapView still mounts.
  */
-const mapProvider = Platform.OS === "android" ? PROVIDER_GOOGLE : undefined;
+const mapsKey = (
+  process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY ||
+  process.env.EXPO_PUBLIC_GOOGLE_PLACES_KEY ||
+  ""
+).trim();
+const mapProvider = mapsKey ? PROVIDER_GOOGLE : undefined;
 
 /** ~street-block zoom so pin adjustments are easy to judge. */
 const STREET_DELTA = 0.0026;
 /** Slightly wider when opening pick mode without an explicit street zoom. */
 const PICK_DELTA = 0.008;
 
-export function CityMap({
-  coords,
-  pickup,
-  dropoff,
-  stops,
-  driver,
-  cars,
-  onDrag,
-  onDragStart,
-  pickCenter,
-  /** Screen point of the fixed pin tip. Defaults to top-center of the map. */
-  pickPoint,
-  pickBottomPad = 0,
-  /** Keep route markers in the visible top half above a bottom sheet. */
-  contentBottomPad = 0,
-  /** Force street-block camera when adjusting a pin. */
-  streetZoom = false,
-  /** Closest car minutes to pickup, e.g. "3 min". */
-  pickupEta,
-  /** Arrival clock / trip time on dropoff, e.g. "4:52 PM". */
-  dropoffEta,
-  /** When set with a driver pin, draw the approach route driver → pickup. */
-  approachLeg = false,
-  onMarkerPress,
-}: {
-  coords?: Pin | null;
-  pickup?: (Pin & { label?: string }) | null;
-  dropoff?: (Pin & { label?: string }) | null;
-  stops?: Pin[];
-  driver?: Pin | null;
-  cars?: NearbyCar[];
-  searching?: boolean;
-  /** Fixed-pin pick mode: parent draws the pin; map pans underneath. */
-  pickCenter?: boolean;
-  pickPoint?: { x: number; y: number } | null;
-  /** Extra bottom padding so the sheet does not cover the focus area. */
-  pickBottomPad?: number;
-  contentBottomPad?: number;
-  streetZoom?: boolean;
-  pickupEta?: string | null;
-  dropoffEta?: string | null;
-  approachLeg?: boolean;
-  onMarkerPress?: (kind: "pickup" | "drop") => void;
-  onDrag?: (pin: Pin) => void;
-  onDragStart?: () => void;
-}) {
+export const CityMap = forwardRef<
+  CityMapHandle,
+  {
+    coords?: Pin | null;
+    pickup?: (Pin & { label?: string }) | null;
+    dropoff?: (Pin & { label?: string }) | null;
+    stops?: Pin[];
+    driver?: Pin | null;
+    cars?: NearbyCar[];
+    searching?: boolean;
+    /** Fixed-pin pick mode: parent draws the pin; map pans underneath. */
+    pickCenter?: boolean;
+    pickPoint?: { x: number; y: number } | null;
+    /** Extra bottom padding so the sheet does not cover the focus area. */
+    pickBottomPad?: number;
+    contentBottomPad?: number;
+    streetZoom?: boolean;
+    pickupEta?: string | null;
+    dropoffEta?: string | null;
+    approachLeg?: boolean;
+    navigationFollow?: boolean;
+    followTarget?: "driver" | "self";
+    chase?: boolean;
+    followNonce?: string | number;
+    /** Hide the built-in FAB when the parent renders recenter above chat. */
+    showRecenterFab?: boolean;
+    onMarkerPress?: (kind: "pickup" | "drop") => void;
+    onDrag?: (pin: Pin) => void;
+    onDragStart?: () => void;
+  }
+>(function CityMap(
+  {
+    coords,
+    pickup,
+    dropoff,
+    stops,
+    driver,
+    cars,
+    onDrag,
+    onDragStart,
+    pickCenter,
+    /** Screen point of the fixed pin tip. Defaults to top-center of the map. */
+    pickPoint,
+    pickBottomPad = 0,
+    /** Keep route markers in the visible top half above a bottom sheet. */
+    contentBottomPad = 0,
+    /** Force street-block camera when adjusting a pin. */
+    streetZoom = false,
+    /** Closest car minutes to pickup, e.g. "3 min". */
+    pickupEta,
+    /** Arrival clock / trip time on dropoff, e.g. "4:52 PM". */
+    dropoffEta,
+    /** When set with a driver pin, draw the approach route driver → pickup. */
+    approachLeg = false,
+    /** Trip mode: keep the camera on the moving car (Google Maps–style follow). */
+    navigationFollow = false,
+    /** Who the follow camera tracks. Defaults to the driver pin on trips. */
+    followTarget = "driver" as "driver" | "self",
+    /** 3rd-person chase (pitched, looking ahead). */
+    chase = false,
+    /** Bump when trip stage changes so follow re-locks. */
+    followNonce,
+    showRecenterFab = true,
+    onMarkerPress,
+  },
+  ref,
+) {
   const palette = usePalette();
+  const insets = useSafeAreaInsets();
   const mapRef = useRef<MapView>(null);
   const lastPinNav = useRef(0);
+  const [following, setFollowing] = useState(navigationFollow);
   const window = useWindowDimensions();
   const [layout, setLayout] = useState({ width: window.width, height: window.height });
   const width = layout.width || window.width;
   const height = layout.height || window.height;
   const safeStops = (stops ?? []).filter((pin): pin is Pin => Boolean(pin && Number.isFinite(pin.latitude) && Number.isFinite(pin.longitude)));
   const [drivePath, setDrivePath] = useState<Pin[]>([]);
+  const [rerouteNonce, setRerouteNonce] = useState(0);
   const [shimmerAt, setShimmerAt] = useState(0);
   const focus = pickCenter ? pickup || dropoff || coords || ABUJA : null;
+  /** After trip starts: thicker path + larger car. */
+  const tripUnderway = Boolean(navigationFollow && !approachLeg && driver);
+  /** Live nav: approach OR on-trip follow — always route from the moving car. */
+  const liveNav = Boolean(
+    !pickCenter && driver && ((approachLeg && pickup) || (navigationFollow && dropoff)),
+  );
   const routeCoords = useMemo(() => {
     if (pickCenter) return [] as Pin[];
-    if (drivePath.length >= 2) return drivePath;
+    if (drivePath.length >= 2) {
+      return liveNav && driver ? trimPathAhead(driver, drivePath) : drivePath;
+    }
+    // Approach: path between the moving driver and the rider / pickup.
     if (approachLeg && driver && pickup) return [driver, pickup];
+    if (approachLeg && driver && coords) return [driver, coords];
+    if (liveNav && driver && dropoff) return [driver, ...remainingStops(driver, safeStops), dropoff];
     if (!pickup || !dropoff) return [] as Pin[];
     return [pickup, ...safeStops, dropoff];
   }, [
     pickCenter,
+    liveNav,
     approachLeg,
     driver?.latitude,
     driver?.longitude,
+    coords?.latitude,
+    coords?.longitude,
     pickup?.latitude,
     pickup?.longitude,
     dropoff?.latitude,
@@ -103,17 +161,91 @@ export function CityMap({
     [shimmerAt, shimmerPath],
   );
   const pickDelta = streetZoom || pickCenter ? STREET_DELTA : PICK_DELTA;
+  /** Idle home: stay on the rider. Only frame a route once pickup+dropoff exist. */
+  const rideRequested = Boolean(pickup && dropoff);
   const points = pickCenter
     ? [focus].filter((pin): pin is Pin => Boolean(pin))
-    : [coords, pickup, ...safeStops, dropoff, driver].filter((pin): pin is Pin => Boolean(pin));
-  const base = frame(points.length ? points : [ABUJA], pickCenter ? pickDelta : undefined);
+    : rideRequested
+      ? [coords, pickup, ...safeStops, dropoff, driver, ...(cars ?? [])].filter(
+          (pin): pin is Pin => Boolean(pin),
+        )
+      : [coords].filter((pin): pin is Pin => Boolean(pin));
+  const base = frame(points.length ? points : [ABUJA], pickCenter ? pickDelta : rideRequested ? undefined : 0.02);
   const anchor = pickPoint || { x: width / 2, y: Math.max(120, height * 0.22) };
   /** Shift region so the focus lat/lng sits under the top pin, not the screen middle. */
   const region = pickCenter
     ? streetRegion(focus || ABUJA, height, anchor.y, pickDelta)
     : base;
-  const driverHeading = useHeading(driver);
+  const motionDriverHeading = useResolvedHeading(driver);
+  const selfHeading = useResolvedHeading(coords);
+  // Prefer the road polyline direction so the car always faces forward on the path.
+  const driverHeading = useMemo(
+    () => headingAlongPath(driver, routeCoords, motionDriverHeading),
+    [
+      driver?.latitude,
+      driver?.longitude,
+      motionDriverHeading,
+      routeCoords.length > 1
+        ? `${routeCoords[0].latitude.toFixed(4)},${routeCoords[routeCoords.length - 1].latitude.toFixed(4)},${routeCoords.length}`
+        : "",
+    ],
+  );
+  const followPin = followTarget === "self" ? coords : driver;
+  const followHeading = followTarget === "self" ? selfHeading : driverHeading;
   const bottomPad = pickCenter ? pickBottomPad : contentBottomPad;
+  /** Keep the car in the open top band — above the trip details card, below the status chip. */
+  const navTopPad = navigationFollow ? Math.max(insets.top + 64, 80) : 0;
+  // Keep enough room for the trip sheet without squeezing the car into a tiny band.
+  const navBottomPad = navigationFollow
+    ? Math.max(bottomPad, Math.round(height * 0.38), 220)
+    : 0;
+  const [followKick, setFollowKick] = useState(0);
+  const followPinRef = useRef(followPin);
+  const followHeadingRef = useRef(followHeading);
+  followPinRef.current = followPin;
+  followHeadingRef.current = followHeading;
+
+  // Re-lock follow only when nav mode or trip stage changes — never on every GPS tick.
+  useEffect(() => {
+    if (navigationFollow) setFollowing(true);
+  }, [navigationFollow, followNonce]);
+
+  function frameFollowCamera(duration = 280) {
+    const pin = followPinRef.current;
+    if (!navigationFollow || !pin || !mapRef.current) return;
+    const focus = chase ? chaseFocus(pin, followHeadingRef.current, 48) : pin;
+    mapRef.current.animateCamera(
+      {
+        center: { latitude: focus.latitude, longitude: focus.longitude },
+        heading: followHeadingRef.current,
+        pitch: chase ? 52 : 38,
+        zoom: chase ? 17.4 : 16.2,
+      },
+      { duration },
+    );
+  }
+
+  function recenter() {
+    setFollowing(true);
+    setFollowKick((n) => n + 1);
+    // Animate immediately — don't wait for the next follow effect tick.
+    requestAnimationFrame(() => frameFollowCamera(320));
+  }
+
+  useImperativeHandle(ref, () => ({ recenter }), [navigationFollow, chase]);
+
+  /**
+   * Fetch a road path once per leg (approach / on-trip / pre-trip).
+   * Mid-leg progress is local via trimPathAhead — do not re-hit the backend
+   * every time the car moves.
+   */
+  const routeToKey = approachLeg && pickup
+    ? `${pickup.latitude.toFixed(4)},${pickup.longitude.toFixed(4)}`
+    : dropoff
+      ? `${dropoff.latitude.toFixed(4)},${dropoff.longitude.toFixed(4)}`
+      : "";
+  const stopsKey = safeStops.map((stop) => `${stop.latitude.toFixed(4)},${stop.longitude.toFixed(4)}`).join("|");
+  const routeLegKey = `${approachLeg ? "approach" : liveNav ? "live" : "trip"}:${routeToKey}:${stopsKey}`;
 
   useEffect(() => {
     if (pickCenter) {
@@ -121,9 +253,20 @@ export function CityMap({
       return;
     }
     let alive = true;
-    if (approachLeg && driver && pickup) {
+    // Seed once from the current car position, then let trimPathAhead manage progress.
+    if (liveNav && driver && approachLeg && pickup) {
       void fetchRoutePath(driver, pickup, []).then((path) => {
-        if (alive) setDrivePath(path.length >= 2 ? path : [driver, pickup]);
+        if (!alive) return;
+        if (isRoadPath(path) || path.length >= 2) setDrivePath(path);
+      });
+      return () => {
+        alive = false;
+      };
+    }
+    if (liveNav && driver && dropoff) {
+      void fetchRoutePath(driver, dropoff, safeStops).then((path) => {
+        if (!alive) return;
+        if (isRoadPath(path) || path.length >= 2) setDrivePath(path);
       });
       return () => {
         alive = false;
@@ -134,34 +277,46 @@ export function CityMap({
       return;
     }
     void fetchRoutePath(pickup, dropoff, safeStops).then((path) => {
-      if (alive) setDrivePath(path.length >= 2 ? path : [pickup, ...safeStops, dropoff]);
+      if (!alive) return;
+      if (isRoadPath(path) || path.length >= 2) setDrivePath(path);
     });
     return () => {
       alive = false;
     };
-  }, [
-    pickCenter,
-    approachLeg,
-    driver?.latitude,
-    driver?.longitude,
-    pickup?.latitude,
-    pickup?.longitude,
-    dropoff?.latitude,
-    dropoff?.longitude,
-    safeStops.map((stop) => `${stop.latitude},${stop.longitude}`).join("|"),
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- leg identity only; not live GPS
+  }, [pickCenter, routeLegKey, rerouteNonce]);
 
-  /** Silver highlight that runs along the route like a lining. */
+  // Drop stale geometry when the leg identity changes; keep prior path until the new fetch lands.
+  const prevLegKey = useRef(routeLegKey);
   useEffect(() => {
-    if (shimmerPath.length < 4) {
+    if (prevLegKey.current === routeLegKey) return;
+    prevLegKey.current = routeLegKey;
+    setDrivePath([]);
+  }, [routeLegKey]);
+
+  // Rare hard off-route only (e.g. wrong corridor) — not every GPS wobble.
+  const lastRerouteAt = useRef(0);
+  useEffect(() => {
+    if (!liveNav || !driver || !isRoadPath(drivePath)) return;
+    const away = distanceToPathKm(driver, drivePath);
+    if (away < 0.25) return;
+    const now = Date.now();
+    if (now - lastRerouteAt.current < 45_000) return;
+    lastRerouteAt.current = now;
+    setRerouteNonce((n) => n + 1);
+  }, [liveNav, driver?.latitude, driver?.longitude, drivePath]);
+
+  /** Silver highlight — paused during live follow to avoid map thrash. */
+  useEffect(() => {
+    if (navigationFollow || shimmerPath.length < 4) {
       setShimmerAt(0);
       return;
     }
     const timer = setInterval(() => {
       setShimmerAt((index) => (index + 1) % shimmerPath.length);
-    }, 36);
+    }, 80);
     return () => clearInterval(timer);
-  }, [shimmerPath]);
+  }, [shimmerPath, navigationFollow]);
 
   /** Pick / adjust mode: zoom once to street level under the fixed pin tip (not on every drag). */
   useEffect(() => {
@@ -175,8 +330,54 @@ export function CityMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional one-shot street zoom
   }, [pickCenter, streetZoom, pickDelta, height, anchor.y]);
 
+  /** Follow the rider on home until a ride (pickup + dropoff) is set. */
   useEffect(() => {
-    if (pickCenter || !mapRef.current) return;
+    if (navigationFollow || pickCenter || !mapRef.current || !coords) return;
+    if (pickup && dropoff) return;
+    const next = {
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      latitudeDelta: 0.02,
+      longitudeDelta: 0.02,
+    };
+    const timer = setTimeout(() => {
+      mapRef.current?.animateToRegion(next, 350);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [
+    navigationFollow,
+    pickCenter,
+    pickup?.latitude,
+    pickup?.longitude,
+    dropoff?.latitude,
+    dropoff?.longitude,
+    // ~30 m buckets so GPS jitter does not constantly re-center.
+    coords ? `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)}` : "",
+  ]);
+
+  /**
+   * Google-style navigation follow. Bucket coords (~11 m) so tiny GPS jitter
+   * does not restart camera animations every tick (that felt like a map refresh).
+   */
+  const followBucket = followPin
+    ? `${followPin.latitude.toFixed(4)},${followPin.longitude.toFixed(4)},${Math.round(followHeading / 8) * 8}`
+    : "";
+  useEffect(() => {
+    if (!navigationFollow || !following || pickCenter || !followPin) return;
+    frameFollowCamera(followKick > 0 ? 320 : 220);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    navigationFollow,
+    following,
+    chase,
+    followNonce,
+    followKick,
+    pickCenter,
+    followBucket,
+  ]);
+
+  useEffect(() => {
+    if (navigationFollow || pickCenter || !mapRef.current) return;
     if (!pickup || !dropoff) return;
     /** Always include both ends so neither pin is dropped from the camera. */
     const routePoints =
@@ -190,6 +391,7 @@ export function CityMap({
     }, 200);
     return () => clearTimeout(timer);
   }, [
+    navigationFollow,
     bottomPad,
     drivePath,
     dropoff?.latitude,
@@ -256,23 +458,40 @@ export function CityMap({
   }
 
   return (
+    <View style={styles.fill} collapsable={false}>
     <MapView
       ref={mapRef}
       style={styles.fill}
       provider={mapProvider}
-      userInterfaceStyle={palette.mode}
+      userInterfaceStyle={palette.mode === "dark" ? "dark" : "light"}
       mapType="standard"
       loadingEnabled
-      loadingBackgroundColor={palette.map}
+      loadingBackgroundColor={palette.mode === "dark" ? "#1C1915" : palette.map}
+      rotateEnabled
+      scrollEnabled
+      zoomEnabled
+      pitchEnabled={Boolean(navigationFollow && following)}
+      mapPadding={
+        navigationFollow
+          ? { top: navTopPad, right: 16, bottom: navBottomPad, left: 16 }
+          : { top: 0, right: 0, bottom: Math.max(0, bottomPad), left: 0 }
+      }
       initialRegion={
-        !pickCenter && pickup && dropoff
-          ? topHalfRegion(
-              [pickup, dropoff, ...safeStops],
-              bottomPad > 0 ? Math.min(0.58, bottomPad / Math.max(height, 1)) : 0,
-              width,
-              height,
-            )
-          : region
+        navigationFollow && followPin
+          ? {
+              latitude: followPin.latitude,
+              longitude: followPin.longitude,
+              latitudeDelta: chase ? 0.006 : 0.012,
+              longitudeDelta: chase ? 0.006 : 0.012,
+            }
+          : !pickCenter && pickup && dropoff
+            ? topHalfRegion(
+                [pickup, dropoff, ...safeStops],
+                bottomPad > 0 ? Math.min(0.58, bottomPad / Math.max(height, 1)) : 0,
+                width,
+                height,
+              )
+            : region
       }
       onLayout={(event) => {
         const next = event.nativeEvent.layout;
@@ -286,6 +505,19 @@ export function CityMap({
       }}
       showsUserLocation={Boolean(pickCenter && coords)}
       showsMyLocationButton={false}
+      onMapReady={() => {
+        if (!navigationFollow) return;
+        setFollowing(true);
+        frameFollowCamera(0);
+      }}
+      onPanDrag={
+        navigationFollow
+          ? () => {
+              // Free exploration until the user taps recenter.
+              setFollowing(false);
+            }
+          : undefined
+      }
       onPress={(event) => {
         if (pickCenter || !onMarkerPress) return;
         void hitTestPinPress(event.nativeEvent.position);
@@ -301,18 +533,27 @@ export function CityMap({
     >
       {routeCoords.length >= 2 ? (
         <>
+          {/* Match driver map: soft shadow → white casing → brand core. */}
           <Polyline
             coordinates={routeCoords}
-            strokeColor="rgba(26, 20, 12, 0.22)"
-            strokeWidth={7}
+            strokeColor="rgba(0, 0, 0, 0.18)"
+            strokeWidth={tripUnderway ? 18 : 10}
             lineCap="round"
             lineJoin="round"
             tappable={false}
           />
           <Polyline
             coordinates={routeCoords}
-            strokeColor={brand.orange}
-            strokeWidth={5}
+            strokeColor="#FFFFFF"
+            strokeWidth={tripUnderway ? 14 : 8}
+            lineCap="round"
+            lineJoin="round"
+            tappable={false}
+          />
+          <Polyline
+            coordinates={routeCoords}
+            strokeColor={brand.route}
+            strokeWidth={tripUnderway ? 10 : 5}
             lineCap="round"
             lineJoin="round"
             tappable={false}
@@ -321,7 +562,7 @@ export function CityMap({
             <Polyline
               coordinates={shimmerSegment}
               strokeColor="#F2F5F8"
-              strokeWidth={3}
+              strokeWidth={tripUnderway ? 4 : 2.5}
               lineCap="round"
               lineJoin="round"
               tappable={false}
@@ -329,13 +570,28 @@ export function CityMap({
           ) : null}
         </>
       ) : null}
-      {!pickCenter && coords ? <Marker coordinate={coords} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}><YouMark /></Marker> : null}
-      {(cars ?? []).map((car) => (
-        <Marker key={car.id} coordinate={car} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges>
-          <Vehicle heading={car.heading} />
+      {/* On trip the rider is in the car — hide the separate “you” dot. */}
+      {!pickCenter && coords && !tripUnderway ? (
+        <Marker coordinate={coords} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
+          <YouMark />
         </Marker>
-      ))}
-      {!pickCenter && pickup ? (
+      ) : null}
+      {!tripUnderway
+        ? (cars ?? []).map((car) => (
+            <Marker
+              key={car.id}
+              coordinate={car}
+              anchor={{ x: 0.5, y: 0.5 }}
+              tracksViewChanges={false}
+              flat
+              rotation={Number.isFinite(car.heading) ? car.heading : 0}
+              zIndex={12}
+            >
+              <Vehicle />
+            </Marker>
+          ))
+        : null}
+      {!pickCenter && pickup && !tripUnderway ? (
         <>
           <Marker coordinate={pickup} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false} zIndex={18} tappable={false}>
             <PinFoot color={brand.lemonDeep} />
@@ -367,8 +623,9 @@ export function CityMap({
             centerOffset={pinCenterOffset(Boolean(dropoffEta))}
             tracksViewChanges
             zIndex={21}
-            tappable
+            tappable={!tripUnderway}
             onPress={(event) => {
+              if (tripUnderway) return;
               event.stopPropagation?.();
               openPin("drop");
             }}
@@ -377,7 +634,7 @@ export function CityMap({
           </Marker>
         </>
       ) : null}
-      {!pickCenter
+      {!pickCenter && !tripUnderway
         ? safeStops.map((stop, index) => (
             <Marker
               key={`${stop.latitude}-${index}`}
@@ -392,13 +649,49 @@ export function CityMap({
           ))
         : null}
       {!pickCenter && driver ? (
-        <Marker coordinate={driver} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges>
-          <Vehicle heading={driverHeading} />
+        <Marker
+          coordinate={driver}
+          anchor={{ x: 0.5, y: 0.5 }}
+          tracksViewChanges={false}
+          flat
+          rotation={driverHeading}
+          zIndex={30}
+          title={tripUnderway ? "Your ride" : "Driver"}
+        >
+          <Vehicle large={tripUnderway} />
         </Marker>
       ) : null}
     </MapView>
+    {showRecenterFab && navigationFollow && !following ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Recenter map"
+        onPress={recenter}
+        style={{
+          position: "absolute",
+          right: 16,
+          bottom: Math.max(insets.bottom, 12) + Math.max(bottomPad * 0.15, 96),
+          width: 48,
+          height: 48,
+          borderRadius: 24,
+          backgroundColor: palette.paper,
+          borderWidth: 1,
+          borderColor: palette.line,
+          alignItems: "center",
+          justifyContent: "center",
+          shadowColor: "#000",
+          shadowOpacity: 0.18,
+          shadowRadius: 8,
+          shadowOffset: { width: 0, height: 3 },
+          elevation: 4,
+        }}
+      >
+        <Ionicons name="navigate" size={22} color={palette.accent} />
+      </Pressable>
+    ) : null}
+    </View>
   );
-}
+});
 
 function YouMark() {
   return (
@@ -406,33 +699,62 @@ function YouMark() {
   );
 }
 
-/** Top-down car. The nose points north until `heading` turns it. */
-function Vehicle({ heading }: { heading: number }) {
+/** Top-down orange car; Marker `rotation` turns it with heading (0° = north). */
+function Vehicle({ large }: { large?: boolean }) {
+  const width = large ? 28 : 22;
+  const height = large ? 48 : 38;
   return (
-    <View style={{ width: 26, height: 34, alignItems: "center", justifyContent: "center", transform: [{ rotate: `${heading}deg` }] }}>
-      <Svg width={20} height={28} viewBox="0 0 28 36">
-        <Ellipse cx="14" cy="20" rx="8" ry="12" fill="rgba(0,0,0,0.22)" />
-        <Path d="M8.4 12C8.4 6 10.8 2.5 14 2.5C17.2 2.5 19.6 6 19.6 12L20.2 25C20.2 32 17.6 34.2 14 34.2C10.4 34.2 7.8 32 7.8 25Z" fill={brand.orange} />
-        <Path d="M10.2 11C10.5 7.6 17.5 7.6 17.8 11L17.3 14.6C14 13.4 10.7 13.4 10.7 14.6Z" fill="#E7F6FF" />
-        <Path d="M10.6 24.5C11 27.4 17 27.4 17.4 24.5L16.8 22C14 23.2 11.2 23.2 11.2 22Z" fill="#1A140C" opacity={0.45} />
-        <Rect x="2.4" y="10" width="3.2" height="6.4" rx="1.1" fill="#1A140C" />
-        <Rect x="22.4" y="10" width="3.2" height="6.4" rx="1.1" fill="#1A140C" />
-        <Rect x="2.4" y="21" width="3.2" height="6.4" rx="1.1" fill="#1A140C" />
-        <Rect x="22.4" y="21" width="3.2" height="6.4" rx="1.1" fill="#1A140C" />
+    <View
+      style={{
+        width,
+        height,
+        alignItems: "center",
+        justifyContent: "center",
+        shadowColor: "#000",
+        shadowOpacity: 0.35,
+        shadowRadius: 3,
+        shadowOffset: { width: 0, height: 1 },
+        elevation: 4,
+      }}
+    >
+      <Svg width={width} height={height} viewBox="0 0 40 68">
+        {/* shadow */}
+        <Ellipse cx="20" cy="64" rx="12" ry="3" fill="rgba(0,0,0,0.22)" />
+        {/* body — nose toward top so map heading rotates correctly */}
+        <Path
+          d="M12 10 C12 5, 15 2, 20 2 C25 2, 28 5, 28 10 L30 22 C31 28, 31 40, 30 46 L28 58 C28 63, 25 66, 20 66 C15 66, 12 63, 12 58 L10 46 C9 40, 9 28, 10 22 Z"
+          fill={brand.route}
+          stroke="#FFFFFF"
+          strokeWidth="2.5"
+        />
+        {/* windshield */}
+        <Path d="M14 16 C15 12, 17 10, 20 10 C23 10, 25 12, 26 16 L25 24 L15 24 Z" fill="#1A140C" opacity={0.55} />
+        {/* roof */}
+        <Rect x="14.5" y="26" width="11" height="16" rx="2.5" fill="#FF8A33" />
+        {/* rear window */}
+        <Path d="M15 44 L25 44 L26 52 C25 55, 15 55, 14 52 Z" fill="#1A140C" opacity={0.45} />
+        {/* headlights */}
+        <Rect x="13" y="7" width="5" height="2.5" rx="1" fill="#FFF6D6" />
+        <Rect x="22" y="7" width="5" height="2.5" rx="1" fill="#FFF6D6" />
+        {/* taillights */}
+        <Rect x="13.5" y="60" width="4.5" height="2" rx="1" fill="#FFD0C0" />
+        <Rect x="22" y="60" width="4.5" height="2" rx="1" fill="#FFD0C0" />
       </Svg>
     </View>
   );
 }
 
-function useHeading(pin?: Pin | null) {
+function useResolvedHeading(pin?: Pin | null) {
   const previous = useRef<Pin | null>(null);
+  const headingRef = useRef(0);
   const [heading, setHeading] = useState(0);
   useEffect(() => {
     if (!pin) return;
-    const last = previous.current;
-    if (last && kmBetween(last, pin) > 0.008) setHeading((bearing(last, pin) + 360) % 360);
+    const next = resolveHeading(pin, previous.current, headingRef.current);
+    headingRef.current = next;
     previous.current = pin;
-  }, [pin, pin?.latitude, pin?.longitude]);
+    setHeading(next);
+  }, [pin?.latitude, pin?.longitude, pin?.heading]);
   return heading;
 }
 
@@ -658,5 +980,6 @@ function sliceLoop(points: Pin[], start: number, length: number): Pin[] {
 }
 
 const styles = StyleSheet.create({
-  fill: { ...StyleSheet.absoluteFill },
+  // absoluteFill is a registered style *number* — spreading it yields {} and the map collapses.
+  fill: { flex: 1, ...StyleSheet.absoluteFillObject },
 });

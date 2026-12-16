@@ -58,11 +58,11 @@ export class LedgerService {
   /**
    * Post the money lines for a finished trip.
    *
-   * Wallet / card / transfer rides: the company holds the fare, so the driver
-   * is credited their full earnings.
+   * Wallet rides: debit the customer and credit the driver's wallet.
    * Cash rides: the driver already collected the fare, so only the difference
-   * (their earnings minus the cash they hold) moves. That leaves a commission
-   * debit when earnings < fare, which is what the driver owes the company.
+   * (their earnings minus the cash they hold) moves.
+   * Card / transfer rides: Paystack Split settles the driver directly to their
+   * subaccount when the customer pays, so no wallet credit is posted here.
    */
   async settleRide(rideId: string) {
     const ride = await this.store.getRide(rideId);
@@ -128,7 +128,7 @@ export class LedgerService {
             meta: { fare: ride.fare, earnings: ride.earnings, payment: 'cash' },
           });
         }
-      } else {
+      } else if (ride.payment === 'wallet') {
         await run({
           userId: ride.driverId,
           kind: 'driver_earning',
@@ -144,6 +144,7 @@ export class LedgerService {
           },
         });
       }
+      // card / transfer: Paystack Split pays the driver subaccount directly.
     }
 
     return { posted, rideId: ride.id, payment: ride.payment };

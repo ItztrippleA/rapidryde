@@ -6,6 +6,7 @@ import { PromosModule } from '../promos/promos.module';
 import { RoutingModule } from '../routing/routing.module';
 import { SchedulerModule } from '../scheduler/scheduler.module';
 import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
+import { WalletModule } from '../wallet/wallet.module';
 import { CompensationController } from './compensation.controller';
 import { CompensationService } from './compensation.service';
 import { RideBus } from './ride-bus';
@@ -24,6 +25,7 @@ import { WaitingService } from './waiting.service';
     DriversModule,
     SchedulerModule,
     SubscriptionsModule,
+    WalletModule,
     RoutingModule,
   ],
   controllers: [RidesController, TripOpsController, CompensationController],

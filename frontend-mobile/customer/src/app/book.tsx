@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from "react-native";
-import { router } from "expo-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Modal, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button } from "../components/ui/Button";
 import { usePalette } from "../theme/Theme";
 import { useCustomerStore } from "../store/useCustomerStore";
-import { estimateFare, isSampleRoute, pricing, routeKm, type ClassId } from "../lib/fare";
+import { estimateFare, needsDriverBid, pricing, quoteFromApi, routeKm, type ClassId, type RemoteQuote } from "../lib/fare";
 import { naira, whenLabel } from "../lib/format";
-import type { Place } from "../lib/places";
+import { isAirportPickup, type Place } from "../lib/places";
 import { availablePools, poolCarsOnMap, poolStops, seatsLeft, type PricedPool } from "../lib/pool";
-import { firstOpenSeat, seatLabel } from "../lib/seats";
+import { firstOpenSeat, freeSeatLabels, seatLabel } from "../lib/seats";
 import { CityMap } from "../components/map/CityMap";
 import { CabinPicker, CabinSeatSummary, cabinColour } from "../components/ride/CabinPicker";
+import { PromoCard } from "../components/ride/PromoCard";
+import { PickupConfirmSheet } from "../components/ride/PickupConfirmSheet";
 import { ClassCarArt, classVehicleLabel } from "../components/ride/ClassCarArt";
 import { estimateRoute, etaLabel, type RouteEstimate } from "../lib/routing";
 import { useNearbyDrivers } from "../hooks/useNearbyDrivers";
+import { useOpenPools } from "../hooks/useOpenPools";
+import { hasApi } from "../lib/api";
+import { Text } from "../components/ui/Typography";
 
 function validStops(value: Place[] | null | undefined): Place[] {
   if (!Array.isArray(value)) return [];
@@ -28,7 +33,7 @@ function validStops(value: Place[] | null | undefined): Place[] {
 
 const blurbs: Record<string, string> = {
   ryde: "Everyday car",
-  along: "Shared seats on your path",
+  along: "Coming soon",
   comfort: "Newer car, more room",
   xl: "Room for a group",
   executive: "Quiet cabin",
@@ -42,25 +47,33 @@ export default function Book() {
   const { height: screenH } = useWindowDimensions();
   /** Top map band — pins frame edge-to-edge inside this strip. */
   const mapBand = Math.max(260, Math.round(screenH * 0.34));
+  const params = useLocalSearchParams<{ pickupCheck?: string }>();
   const booking = useCustomerStore((s) => s.booking);
   const coords = useCustomerStore((s) => s.coords);
-  const wallet = useCustomerStore((s) => s.wallet);
   const swapEnds = useCustomerStore((s) => s.swapEnds);
   const setClass = useCustomerStore((s) => s.setClass);
   const setPool = useCustomerStore((s) => s.setPool);
   const setSeat = useCustomerStore((s) => s.setSeat);
-  const setPayment = useCustomerStore((s) => s.setPayment);
   const setPromo = useCustomerStore((s) => s.setPromo);
+  const alongEnabled = useCustomerStore((s) => s.alongEnabled);
+  const setAlongEnabled = useCustomerStore((s) => s.setAlongEnabled);
   const removeStop = useCustomerStore((s) => s.removeStop);
   const moveStop = useCustomerStore((s) => s.moveStop);
   const setSchedule = useCustomerStore((s) => s.setSchedule);
+  /** Opened from search right after a destination pick (or a destination change). */
+  const [pickupCheck, setPickupCheck] = useState(params.pickupCheck === "1");
   const [promo, setPromoText] = useState(booking.promo);
   const [details, setDetails] = useState(false);
-  const [promoOpen, setPromoOpen] = useState(Boolean(booking.promo));
   const [alongOpen, setAlongOpen] = useState(false);
   const [route, setRoute] = useState<RouteEstimate | null>(null);
   const hub = booking.pickup || coords || { latitude: 9.0765, longitude: 7.3986 };
   const liveCars = useNearbyDrivers(hub);
+  /** Cars other riders already share on this corridor (real API only). */
+  const { pools: openPools } = useOpenPools(
+    booking.pickup,
+    booking.dropoff,
+    booking.quote || booking.fare,
+  );
 
   const along = booking.classId === "along";
   const stops = useMemo(() => validStops(booking.stops), [booking.stops]);
@@ -91,66 +104,127 @@ export default function Book() {
     };
   }, [booking.dropoff, booking.pickup, stops]);
 
-  const pools = useMemo(() => availablePools(booking.pickup, booking.dropoff), [booking.dropoff, booking.pickup]);
-  const selectedPool = pools.find((car) => car.id === booking.poolId) ?? null;
-  const mapStops = selectedPool ? poolStops(selectedPool, booking.pickup, booking.dropoff) : stops;
-  const mapCars = along ? poolCarsOnMap(pools) : liveCars;
   const km = useMemo(() => {
     if (route?.km) return route.km;
     if (!booking.pickup || !booking.dropoff) return 0;
     return routeKm(booking.pickup, booking.dropoff, stops);
   }, [booking.dropoff, booking.pickup, route?.km, stops]);
   const trafficMinutes = route?.minutes;
+  /** Trips over 20 km: no estimate — drivers bid after they see the request. */
+  const bidTrip = needsDriverBid(km);
+  /** Airport terminal pickup carries the fixed add-on (shared Along seats do not). */
+  const airportPickup = isAirportPickup(booking.pickup);
+  const demoPools = useMemo(() => availablePools(booking.pickup, booking.dropoff), [booking.dropoff, booking.pickup]);
+  const pools = hasApi() ? openPools : demoPools;
+  const selectedPool = pools.find((car) => car.id === booking.poolId) ?? null;
+  const liveAlongCars = pools.filter((car) => car.joinable && car.taken > 0);
+  const promptedLiveAlong = useRef(false);
 
-  const sample = Boolean(booking.pickup && booking.dropoff && stops.length === 0 && isSampleRoute(booking.pickup.label, booking.dropoff.label));
-  const parts = useMemo(
-    () => estimateFare(km || 1, booking.classId, promo, sample, trafficMinutes),
-    [booking.classId, km, promo, sample, trafficMinutes],
+  // When a real Along trip nearby has open seats, select it and open the cabin sheet.
+  useEffect(() => {
+    if (!along || liveAlongCars.length === 0 || promptedLiveAlong.current) return;
+    promptedLiveAlong.current = true;
+    const currentId = useCustomerStore.getState().booking.poolId;
+    const already = liveAlongCars.some((car) => car.id === currentId);
+    if (!already) {
+      const car = liveAlongCars[0];
+      if (bidTrip) setPool(car.id, 0, 0);
+      else setPool(car.id, car.yourFare, car.routeQuote);
+      setSeat(firstOpenSeat(car.taken, car.occupiedIndices));
+    }
+    setAlongOpen(true);
+  }, [along, liveAlongCars, bidTrip, setPool, setSeat]);
+
+  useEffect(() => {
+    if (!along) promptedLiveAlong.current = false;
+  }, [along]);
+  const mapStops = selectedPool ? poolStops(selectedPool, booking.pickup, booking.dropoff) : stops;
+  const mapCars = along ? poolCarsOnMap(pools) : liveCars;
+  const localParts = useMemo(
+    () => estimateFare(km || 1, booking.classId, promo, trafficMinutes, {
+      airport: airportPickup && booking.classId !== "along",
+    }),
+    [airportPickup, booking.classId, km, promo, trafficMinutes],
   );
   const aloneAlong = useMemo(
-    () => estimateFare(km || 1, "along", promo, sample, trafficMinutes).quote,
-    [km, promo, sample, trafficMinutes],
+    () => estimateFare(km || 1, "along", promo, trafficMinutes).quote,
+    [km, promo, trafficMinutes],
   );
-  const fare = selectedPool ? selectedPool.yourFare : parts.quote;
+  /**
+   * Server quote holds the same pickup → same destination price steady.
+   * Local maths stays the fallback when the API is off or slow.
+   */
+  const [remoteQuote, setRemoteQuote] = useState<RemoteQuote | null>(null);
+  useEffect(() => {
+    if (!hasApi() || !booking.pickup || !booking.dropoff || bidTrip || booking.classId === "along") {
+      setRemoteQuote(null);
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      void quoteFromApi({
+        km: km || 1,
+        minutes: localParts.minutes,
+        classId: booking.classId,
+        promoCode: promo || undefined,
+        pickup: booking.pickup,
+        dropoff: booking.dropoff,
+        flags: { airport: airportPickup },
+      }).then((quote) => {
+        if (alive) setRemoteQuote(quote && quote.classId === booking.classId ? quote : null);
+      });
+    }, 350);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [airportPickup, bidTrip, booking.classId, booking.dropoff, booking.pickup, km, localParts.minutes, promo]);
+  const parts = !along && remoteQuote && remoteQuote.classId === booking.classId ? remoteQuote : localParts;
+  const fare = bidTrip ? 0 : selectedPool ? selectedPool.yourFare : parts.quote;
   const short = (label?: string) => (label || "").split(",")[0] || "Choose";
 
   function chooseClass(rideId: ClassId, quote: number) {
+    const nextQuote = bidTrip ? 0 : quote;
     if (rideId === "along") {
-      setClass("along", aloneAlong);
+      if (!alongEnabled) {
+        setAlongEnabled(true);
+      }
+      const alongQuote = bidTrip ? 0 : aloneAlong;
+      setClass("along", alongQuote);
+      // Start a new cabin; the seat sheet lists open cars to join instead.
       if (!booking.poolId) {
-        if (pools[0]) {
-          setPool(pools[0].id, pools[0].yourFare, pools[0].routeQuote);
-          setSeat(firstOpenSeat(pools[0].taken));
-        } else {
-          setPool("", aloneAlong, aloneAlong);
-          setSeat(firstOpenSeat(0));
-        }
+        setPool("", alongQuote, alongQuote);
+        setSeat(firstOpenSeat(0));
       } else if (booking.seatIndex < 0) {
-        setSeat(firstOpenSeat(selectedPool?.taken ?? 0));
+        setSeat(firstOpenSeat(selectedPool?.taken ?? 0, selectedPool?.occupiedIndices));
       }
       setAlongOpen(true);
       return;
     }
     setAlongOpen(false);
     setPool("");
-    setClass(rideId, quote);
+    setClass(rideId, nextQuote);
   }
 
   function choosePool(car: PricedPool) {
-    setPool(car.id, car.yourFare, car.routeQuote);
-    setSeat(firstOpenSeat(car.taken));
+    if (bidTrip) {
+      setPool(car.id, 0, 0);
+    } else {
+      setPool(car.id, car.yourFare, car.routeQuote);
+    }
+    setSeat(firstOpenSeat(car.taken, car.occupiedIndices));
   }
 
   function chooseNewAlong() {
-    setPool("", aloneAlong, aloneAlong);
+    const alongQuote = bidTrip ? 0 : aloneAlong;
+    setPool("", alongQuote, alongQuote);
     setSeat(firstOpenSeat(0));
   }
 
-  const seatIndex = booking.seatIndex >= 0 ? booking.seatIndex : firstOpenSeat(selectedPool?.taken ?? 0);
-
-  function applyPromo() {
-    setPromo(promo.trim().toUpperCase());
-  }
+  const seatIndex =
+    booking.seatIndex >= 0
+      ? booking.seatIndex
+      : firstOpenSeat(selectedPool?.taken ?? 0, selectedPool?.occupiedIndices);
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.bg }}>
@@ -221,14 +295,38 @@ export default function Book() {
               <Text style={{ color: "#C4482D", fontWeight: "700" }}>Heavy traffic on this route</Text>
             ) : null}
 
+            {bidTrip ? (
+              <View
+                style={{
+                  backgroundColor: palette.accentSoft,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: palette.accent,
+                  padding: 12,
+                  gap: 4,
+                }}
+              >
+                <Text style={{ color: palette.ink, fontWeight: "800" }}>Drivers will bid on this trip</Text>
+                <Text style={{ color: palette.muted, lineHeight: 20 }}>
+                  Trips over 20 km have no fixed estimate. Request the ride, then pick a driver’s price when bids arrive.
+                </Text>
+              </View>
+            ) : null}
+
             {pricing.classes.map((ride) => {
-              const row = estimateFare(km || 1, ride.id, promo, sample, trafficMinutes);
+              const row = estimateFare(km || 1, ride.id, promo, trafficMinutes, {
+                airport: airportPickup && ride.id !== "along",
+              });
               const selected = booking.classId === ride.id;
               const price = ride.id === "along" ? (selectedPool?.yourFare || aloneAlong) : row.quote;
+              const alongLocked = ride.id === "along";
               return (
                 <Pressable
                   key={ride.id}
-                  onPress={() => chooseClass(ride.id as ClassId, row.quote)}
+                  onPress={() => {
+                    if (ride.id === "along") return;
+                    chooseClass(ride.id as ClassId, row.quote);
+                  }}
                   style={{
                     padding: 12,
                     borderRadius: 18,
@@ -238,15 +336,24 @@ export default function Book() {
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 12,
+                    opacity: alongLocked ? 0.72 : 1,
                   }}
                 >
                   <ClassCarArt classId={ride.id} selected={selected} width={78} height={48} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: palette.ink, fontWeight: "800", fontSize: 16 }}>{ride.label}</Text>
                     <Text style={{ color: palette.muted }}>{classVehicleLabel(ride.id)} · {etaLabel(route) || `${row.minutes} min`}</Text>
-                    <Text style={{ color: palette.muted, fontSize: 12 }}>{blurbs[ride.id] || "Ride"}</Text>
+                    <Text style={{ color: palette.muted, fontSize: 12 }}>
+                      {alongLocked
+                        ? "Coming soon"
+                        : bidTrip
+                          ? "Price set by driver bid"
+                          : blurbs[ride.id] || "Ride"}
+                    </Text>
                   </View>
-                  <Text style={{ color: palette.ink, fontWeight: "800", fontSize: 16 }}>{naira(price)}</Text>
+                  <Text style={{ color: palette.ink, fontWeight: "800", fontSize: 16 }}>
+                    {bidTrip ? "Bid" : naira(price)}
+                  </Text>
                 </Pressable>
               );
             })}
@@ -264,16 +371,50 @@ export default function Book() {
               <CabinPicker
                 compact
                 taken={selectedPool?.taken ?? 0}
+                occupiedIndices={selectedPool?.occupiedIndices}
                 selectedIndex={seatIndex}
                 colour={cabinColour(selectedPool?.colour)}
               />
-              <CabinSeatSummary taken={selectedPool?.taken ?? 0} selectedIndex={seatIndex} />
-              <Text style={{ color: palette.muted }}>
-                {selectedPool
-                  ? `${selectedPool.name} · ${selectedPool.colour} ${selectedPool.vehicle} · ${naira(selectedPool.yourFare)}`
-                  : `New Along · ${seatLabel(seatIndex)} · ${naira(aloneAlong)}`}
-              </Text>
+              <CabinSeatSummary
+                taken={selectedPool?.taken ?? 0}
+                occupiedIndices={selectedPool?.occupiedIndices}
+                selectedIndex={seatIndex}
+              />
+              {selectedPool && selectedPool.taken > 0 ? (
+                <View style={{ gap: 6, alignSelf: "stretch" }}>
+                  <Text style={{ color: palette.ink, fontWeight: "800" }}>
+                    {(selectedPool.freeSeatLabels?.length
+                      ? selectedPool.freeSeatLabels
+                      : freeSeatLabels(selectedPool.taken, selectedPool.occupiedIndices)
+                    ).join(" · ") || `${seatsLeft(selectedPool)} open`}{" "}
+                    · split {naira(selectedPool.yourFare)}
+                  </Text>
+                  <SeatAvailabilityRow
+                    taken={selectedPool.taken}
+                    occupied={selectedPool.occupiedIndices}
+                    freeLabels={selectedPool.freeSeatLabels}
+                  />
+                  <Text style={{ color: palette.muted }}>
+                    {selectedPool.taken} rider{selectedPool.taken === 1 ? "" : "s"} already on this Along
+                    {selectedPool.inProgress ? " (trip in progress)" : ""}. Pick a free seat on the cabin.
+                  </Text>
+                </View>
+              ) : (
+                <Text style={{ color: palette.muted }}>
+                  {selectedPool
+                    ? `${selectedPool.name} · ${selectedPool.colour} ${selectedPool.vehicle} · ${naira(selectedPool.yourFare)}`
+                    : `New Along · ${seatLabel(seatIndex)} · ${naira(aloneAlong)}`}
+                </Text>
+              )}
             </Pressable>
+          ) : bidTrip ? (
+            <View style={{ backgroundColor: palette.paper, borderRadius: 20, borderWidth: 1, borderColor: palette.line, padding: 14, gap: 8 }}>
+              <Text style={{ color: palette.ink, fontWeight: "800" }}>No estimate yet</Text>
+              <Text style={{ color: palette.ink, fontSize: 28, fontWeight: "800", textAlign: "center" }}>Driver bid</Text>
+              <Text style={{ color: palette.muted, textAlign: "center", lineHeight: 20 }}>
+                Because this trip is over 20 km, you’ll see prices only after drivers accept and set their fare.
+              </Text>
+            </View>
           ) : (
             <View style={{ backgroundColor: palette.paper, borderRadius: 20, borderWidth: 1, borderColor: palette.line, padding: 14, gap: 10 }}>
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
@@ -283,13 +424,25 @@ export default function Book() {
                 </Pressable>
               </View>
               <Text style={{ color: palette.ink, fontSize: 32, fontWeight: "800", textAlign: "center" }}>{naira(fare)}</Text>
+              {parts.adjustments.some((item) => item.kind !== "minimum") ? (
+                <Text style={{ color: palette.accent, textAlign: "center", fontWeight: "700" }}>
+                  {parts.adjustments.filter((item) => item.kind !== "minimum").map((item) => item.label).join(" · ")}
+                </Text>
+              ) : null}
               <Text style={{ color: palette.muted, textAlign: "center" }}>Set by the quote. Drivers may send a new price after they offer.</Text>
               {details ? (
                 <View style={{ gap: 6, paddingTop: 4 }}>
                   <Line label="Base fare" value={naira(parts.base)} />
                   <Line label="Distance" value={naira(parts.distance)} />
                   <Line label="Time" value={naira(parts.time)} />
-                  <Line label="Booking fee" value={naira(parts.booking)} />
+                  {parts.booking ? <Line label="Booking fee" value={naira(parts.booking)} /> : null}
+                  {parts.adjustments.map((item, index) => (
+                    <Line
+                      key={`${item.kind}-${index}`}
+                      label={item.label}
+                      value={item.amount != null ? naira(item.amount) : item.multiplier ? `×${item.multiplier.toFixed(2)}` : ""}
+                    />
+                  ))}
                   <Line label="Discount" value={parts.discount ? `−${naira(parts.discount)}` : naira(0)} />
                   <Line label="Quote" value={naira(parts.quote)} />
                 </View>
@@ -297,37 +450,20 @@ export default function Book() {
             </View>
           )}
 
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            {(["cash", "wallet", "card"] as const).map((method) => {
-              const selected = booking.payment === method;
-              const label = method === "cash" ? "Cash" : method === "wallet" ? "Wallet" : "Card";
-              const icon = method === "cash" ? "cash-outline" : method === "wallet" ? "wallet-outline" : "card-outline";
-              return (
-                <Pressable key={method} onPress={() => setPayment(method)} style={{ flex: 1, minHeight: 72, borderRadius: 16, borderWidth: selected ? 1.5 : 1, borderColor: selected ? palette.accent : palette.line, backgroundColor: selected ? palette.accentSoft : palette.paper, alignItems: "center", justifyContent: "center", gap: 4 }}>
-                  <Ionicons name={icon} size={18} color={selected ? palette.accent : palette.ink} />
-                  <Text style={{ color: palette.ink, fontWeight: "800" }}>{label}</Text>
-                  {method === "wallet" ? <Text style={{ color: palette.muted, fontSize: 11 }}>{naira(wallet)}</Text> : null}
-                </Pressable>
-              );
-            })}
-          </View>
-          {booking.payment === "wallet" && wallet < fare ? <Text style={{ color: "#C4482D" }}>Wallet balance is below this fare.</Text> : null}
-
-          {promoOpen ? (
-            <TextInput
-              value={promo}
-              onChangeText={setPromoText}
-              onEndEditing={applyPromo}
-              placeholder="RYDE or RYDE10"
-              placeholderTextColor={palette.muted}
-              autoCapitalize="characters"
-              style={{ minHeight: 52, borderRadius: 16, paddingHorizontal: 16, color: palette.ink, backgroundColor: palette.paper, borderWidth: 1, borderColor: palette.line, fontWeight: "700" }}
+          {!bidTrip ? (
+            <PromoCard
+              code={promo}
+              discount={parts.discount}
+              onApply={(next) => {
+                setPromoText(next);
+                setPromo(next);
+              }}
+              onRemove={() => {
+                setPromoText("");
+                setPromo("");
+              }}
             />
-          ) : (
-            <Pressable onPress={() => setPromoOpen(true)} style={{ minHeight: 48, justifyContent: "center" }}>
-              <Text style={{ color: palette.accent, fontWeight: "800" }}>{promo ? `Promo ${promo}` : "Add a promo"}</Text>
-            </Pressable>
-          )}
+          ) : null}
         </ScrollView>
         <View
           style={{
@@ -345,14 +481,22 @@ export default function Book() {
               disabled={!booking.pickup || !booking.dropoff}
               onPress={() => {
                 const current = useCustomerStore.getState().booking;
-                const quote = along ? (selectedPool?.routeQuote || aloneAlong) : parts.quote;
-                const lockedFare = along ? (selectedPool?.yourFare || aloneAlong) : quote;
+                const quote = bidTrip
+                  ? 0
+                  : along
+                    ? selectedPool?.routeQuote || aloneAlong
+                    : parts.quote;
+                const lockedFare = bidTrip
+                  ? 0
+                  : along
+                    ? selectedPool?.yourFare || aloneAlong
+                    : quote;
                 useCustomerStore.setState({
                   booking: {
                     ...current,
                     quote,
                     fare: lockedFare,
-                    promo: promo.trim().toUpperCase(),
+                    promo: bidTrip ? "" : promo.trim().toUpperCase(),
                     poolId: along ? current.poolId : "",
                   },
                 });
@@ -380,6 +524,16 @@ export default function Book() {
         </View>
       </Animated.View>
 
+      <PickupConfirmSheet
+        open={pickupCheck && Boolean(booking.pickup)}
+        label={booking.pickup?.label || ""}
+        onConfirm={() => setPickupCheck(false)}
+        onChange={() => {
+          setPickupCheck(false);
+          router.push("/search?target=pickup&zoom=street");
+        }}
+      />
+
       <Modal visible={alongOpen} transparent animationType="slide" onRequestClose={() => setAlongOpen(false)}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close Along" onPress={() => setAlongOpen(false)} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "flex-end" }}>
           <Pressable onPress={() => undefined} style={{ maxHeight: "86%", backgroundColor: palette.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingTop: 10, paddingHorizontal: 16, paddingBottom: insets.bottom + 16, gap: 12 }}>
@@ -387,27 +541,49 @@ export default function Book() {
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={{ color: palette.ink, fontSize: 22, fontWeight: "800" }}>Choose a seat</Text>
-                <Text style={{ color: palette.muted }}>{pools.length} open Along cars nearby</Text>
+                <Text style={{ color: palette.muted }}>
+                  {liveAlongCars.length
+                    ? `${liveAlongCars.length} Along trip${liveAlongCars.length === 1 ? "" : "s"} with open seats`
+                    : `${pools.length} open Along cars nearby`}
+                </Text>
               </View>
               <Pressable onPress={() => setAlongOpen(false)} hitSlop={10} style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: palette.raised, alignItems: "center", justifyContent: "center" }}>
                 <Ionicons name="close" size={20} color={palette.ink} />
               </Pressable>
             </View>
             <Text style={{ color: palette.muted, lineHeight: 20 }}>
-              Share a car on a similar path. Your fare is based on your distance, and it drops as more seats fill.
+              {liveAlongCars.length
+                ? "Only trips near you on the same path and direction show here. Taken seats are marked — tap an open one to join and split."
+                : "Share a car on a similar path. You only see ongoing trips when you are close by and going the same way."}
             </Text>
             <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 8 }} showsVerticalScrollIndicator={false}>
               <View style={{ backgroundColor: palette.paper, borderRadius: 18, borderWidth: 1, borderColor: palette.line, padding: 14, gap: 10, alignItems: "center" }}>
                 <Text style={{ color: palette.ink, fontWeight: "800", alignSelf: "stretch" }}>
-                  {selectedPool ? `${selectedPool.colour} ${selectedPool.vehicle}` : "New Along cabin"}
+                  {selectedPool
+                    ? selectedPool.taken > 0
+                      ? `${selectedPool.inProgress ? "On trip · " : ""}${seatsLeft(selectedPool)} seat${seatsLeft(selectedPool) === 1 ? "" : "s"} free`
+                      : `${selectedPool.colour} ${selectedPool.vehicle}`
+                    : "New Along cabin"}
                 </Text>
+                {selectedPool && selectedPool.taken > 0 ? (
+                  <SeatAvailabilityRow
+                    taken={selectedPool.taken}
+                    occupied={selectedPool.occupiedIndices}
+                    freeLabels={selectedPool.freeSeatLabels}
+                  />
+                ) : null}
                 <CabinPicker
                   taken={selectedPool?.taken ?? 0}
+                  occupiedIndices={selectedPool?.occupiedIndices}
                   selectedIndex={seatIndex}
                   colour={cabinColour(selectedPool?.colour)}
                   onSelect={setSeat}
                 />
-                <CabinSeatSummary taken={selectedPool?.taken ?? 0} selectedIndex={seatIndex} />
+                <CabinSeatSummary
+                  taken={selectedPool?.taken ?? 0}
+                  occupiedIndices={selectedPool?.occupiedIndices}
+                  selectedIndex={seatIndex}
+                />
               </View>
               {pools.length === 0 ? (
                 <View style={{ backgroundColor: palette.paper, borderRadius: 18, borderWidth: 1, borderColor: palette.line, padding: 14, gap: 6 }}>
@@ -419,6 +595,10 @@ export default function Book() {
                 pools.map((car) => {
                   const selected = booking.poolId === car.id;
                   const free = seatsLeft(car);
+                  const save =
+                    car.aloneFare && car.aloneFare > car.yourFare
+                      ? car.aloneFare - car.yourFare
+                      : 0;
                   return (
                     <Pressable
                       key={car.id}
@@ -436,27 +616,63 @@ export default function Book() {
                         <ClassCarArt classId="along" selected={selected} width={70} height={44} />
                         <View style={{ flex: 1, gap: 2 }}>
                           <Text style={{ color: palette.ink, fontWeight: "800" }}>{car.name}</Text>
-                          <Text style={{ color: palette.muted }}>{car.colour} {car.vehicle} · {car.etaMin} min</Text>
+                          <Text style={{ color: palette.muted }}>
+                            {car.joinable
+                              ? `${free} of ${car.seats} seats open${car.inProgress ? " · on trip" : ""}`
+                              : `${car.colour} ${car.vehicle}`} · {car.etaMin} min
+                          </Text>
                         </View>
-                        <Text style={{ color: palette.ink, fontWeight: "800", fontSize: 18 }}>{naira(car.yourFare)}</Text>
+                        <View style={{ alignItems: "flex-end" }}>
+                          <Text style={{ color: palette.ink, fontWeight: "800", fontSize: 18 }}>{naira(car.yourFare)}</Text>
+                          {car.taken > 0 ? (
+                            <Text style={{ color: palette.muted, fontSize: 11, fontWeight: "700" }}>your split</Text>
+                          ) : null}
+                        </View>
                       </View>
                       <CabinPicker
                         compact
                         taken={car.taken}
-                        selectedIndex={selected ? seatIndex : firstOpenSeat(car.taken)}
+                        occupiedIndices={car.occupiedIndices}
+                        selectedIndex={selected ? seatIndex : firstOpenSeat(car.taken, car.occupiedIndices)}
                         colour={cabinColour(car.colour)}
                         onSelect={selected ? setSeat : undefined}
                       />
                       <Text style={{ color: palette.muted }}>
-                        {car.taken} seated · {free} open · your {car.yourKm.toFixed(1)} km of {routeKm(car.routePickup, car.routeDropoff, car.stops).toFixed(1)} km
+                        {car.taken} seated · {free} open · your {car.yourKm.toFixed(1)} km of{" "}
+                        {routeKm(car.routePickup, car.routeDropoff, car.stops).toFixed(1)} km
                       </Text>
-                      {car.riders.length ? (
-                        <View style={{ gap: 4 }}>
-                          {car.riders.map((rider, index) => (
-                            <Text key={rider.id} style={{ color: palette.ink }}>
-                              {seatLabel(index)} · {rider.name} · {short(rider.pickup.label)} → {short(rider.dropoff.label)}
+                      {car.taken > 0 ? (
+                        <View style={{ gap: 6 }}>
+                          <SeatAvailabilityRow
+                            taken={car.taken}
+                            occupied={car.occupiedIndices}
+                            freeLabels={car.freeSeatLabels}
+                          />
+                          <Text style={{ color: palette.ink, fontWeight: "700" }}>
+                            Available:{" "}
+                            {(car.freeSeatLabels?.length
+                              ? car.freeSeatLabels
+                              : freeSeatLabels(car.taken, car.occupiedIndices)
+                            ).join(", ") || `${free} open`}
+                            {save > 0 ? ` · save about ${naira(save)} vs alone` : ""}
+                          </Text>
+                          {car.riders.length ? (
+                            <View style={{ gap: 4 }}>
+                              {car.riders.map((rider, index) => (
+                                <Text key={rider.id} style={{ color: palette.muted }}>
+                                  Taken · {seatLabel(car.occupiedIndices?.[index] ?? index)} · {rider.name}
+                                  {rider.km ? ` · ${rider.km.toFixed(1)} km` : ""}
+                                </Text>
+                              ))}
+                            </View>
+                          ) : (
+                            <Text style={{ color: palette.muted }}>
+                              {car.taken} seat{car.taken === 1 ? "" : "s"} already taken · pick a free one on the cabin
                             </Text>
-                          ))}
+                          )}
+                          <Text style={{ color: palette.muted, fontSize: 12 }}>
+                            Rider on board must approve the split before a driver can accept you.
+                          </Text>
                         </View>
                       ) : (
                         <Text style={{ color: palette.muted }}>Empty Along · pick any seat on the cabin.</Text>
@@ -481,6 +697,64 @@ export default function Book() {
           </Pressable>
         </Pressable>
       </Modal>
+    </View>
+  );
+}
+
+function SeatAvailabilityRow({
+  taken,
+  occupied,
+  freeLabels,
+}: {
+  taken: number;
+  occupied?: number[];
+  freeLabels?: string[];
+}) {
+  const palette = usePalette();
+  const free =
+    freeLabels?.length
+      ? freeLabels
+      : freeSeatLabels(taken, occupied);
+  if (!taken && !free.length) return null;
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignSelf: "stretch" }}>
+      {(occupied?.length
+        ? occupied
+        : Array.from({ length: taken }, (_, index) => index)
+      ).map((index) => (
+        <View
+          key={`taken-${index}`}
+          style={{
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            borderRadius: 10,
+            backgroundColor: "rgba(26,20,12,0.08)",
+            borderWidth: 1,
+            borderColor: palette.line,
+          }}
+        >
+          <Text style={{ color: palette.muted, fontWeight: "700", fontSize: 12 }}>
+            Taken · {seatLabel(index).replace(" seat", "")}
+          </Text>
+        </View>
+      ))}
+      {free.map((label) => (
+        <View
+          key={`free-${label}`}
+          style={{
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            borderRadius: 10,
+            backgroundColor: palette.accentSoft,
+            borderWidth: 1,
+            borderColor: palette.accent,
+          }}
+        >
+          <Text style={{ color: palette.accent, fontWeight: "800", fontSize: 12 }}>
+            Open · {label.replace(" seat", "")}
+          </Text>
+        </View>
+      ))}
     </View>
   );
 }

@@ -22,6 +22,10 @@ import { WaitingService } from './waiting.service';
 import { SchedulerService } from '../scheduler/scheduler.service';
 import { PgStore } from '../storage/pg-store';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import {
+  hasPaystackSubaccount,
+  RidePaymentsService,
+} from '../wallet/ride-payments.service';
 import { RideBus } from './ride-bus';
 import {
   makePickupPin,
@@ -203,6 +207,7 @@ export class RidesService {
     private readonly scheduler: SchedulerService,
     private readonly routing: RoutingService,
     private readonly waiting: WaitingService,
+    private readonly ridePayments: RidePaymentsService,
     private readonly bus: RideBus,
   ) {}
 
@@ -642,6 +647,12 @@ export class RidesService {
       if (destReady && !onWay) continue;
 
       const app = await this.store.getDriverApplication(driver.driverId);
+      if (
+        (ride.payment === 'card' || ride.payment === 'transfer') &&
+        !hasPaystackSubaccount(app?.bank)
+      ) {
+        continue;
+      }
       const bits = vehicleBits(app?.vehicle);
       if (!driverServesClass(bits.classId, ride.classId)) continue;
       const photo = String(
@@ -845,6 +856,7 @@ export class RidesService {
     const alongOn = Boolean(presence.alongEnabled);
     const driverApp = await this.store.getDriverApplication(driverId);
     const driverClassId = vehicleBits(driverApp?.vehicle).classId;
+    const driverHasPayout = hasPaystackSubaccount(driverApp?.bank);
     type CatchUp = {
       ride: (typeof rides)[number];
       rideAlong: boolean;
@@ -859,6 +871,12 @@ export class RidesService {
       const rideAlong = Boolean(ride.along) || ride.classId === 'along';
       // Along-on still receives normal private Rydes; only Along rides need the opt-in.
       if (rideAlong && !alongOn) continue;
+      if (
+        (ride.payment === 'card' || ride.payment === 'transfer') &&
+        !driverHasPayout
+      ) {
+        continue;
+      }
       if (!driverServesClass(driverClassId, ride.classId)) continue;
       const pickup = {
         latitude: ride.pickup.latitude,
@@ -993,6 +1011,7 @@ export class RidesService {
       Number.isFinite(presence.destinationLng);
     const driverApp = await this.store.getDriverApplication(driverId);
     const driverClassId = vehicleBits(driverApp?.vehicle).classId;
+    const driverHasPayout = hasPaystackSubaccount(driverApp?.bank);
     const rows: Array<{
       id: string;
       passenger: string;
@@ -1035,6 +1054,12 @@ export class RidesService {
       const rideAlong = Boolean(ride.along) || ride.classId === 'along';
       // Along-on still receives normal private Rydes.
       if (rideAlong && !alongOn) continue;
+      if (
+        (ride.payment === 'card' || ride.payment === 'transfer') &&
+        !driverHasPayout
+      ) {
+        continue;
+      }
       if (!driverServesClass(driverClassId, ride.classId)) continue;
       const km = kmBetween(here, {
         latitude: ride.pickup.latitude,
@@ -1898,6 +1923,9 @@ export class RidesService {
     if (next.status !== 'searching' && next.driverId && next.driverId !== driverId) {
       throw new BadRequestException('Ride already assigned');
     }
+    if (next.payment === 'card' || next.payment === 'transfer') {
+      await this.ridePayments.assertDriverPayoutReady(driverId);
+    }
     if (next.alongJoinPending && !opts?.byAdmin) {
       throw new BadRequestException(
         'Waiting for the other passenger to approve the Along share',
@@ -2507,6 +2535,9 @@ export class RidesService {
       quoted: ride.quoted,
       earnings: ride.earnings,
       payment: ride.payment,
+      paymentStatus: ride.paymentStatus,
+      paidAt: ride.paidAt,
+      paymentSettlement: ride.paymentSettlement,
       classId: ride.classId,
       plannedKm: ride.plannedKm,
       plannedMinutes: ride.plannedMinutes,

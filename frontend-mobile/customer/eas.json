@@ -1,7 +1,7 @@
 {
   "cli": {
     "version": ">= 24.7.0",
-    "appVersionSource": "remote"
+    "appVersionSource": "local"
   },
   "build": {
     "development": {
@@ -11,6 +11,15 @@
       "android": {
         "gradleCommand": ":app:assembleDebug",
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       }
     },
     "development-simulator": {
@@ -21,7 +30,14 @@
         "buildConfiguration": "Debug"
       },
       "env": {
-        "EXPO_USE_FAST_FS": "true"
+        "EXPO_USE_FAST_FS": "true",
+        "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       },
       "channel": "development-simulator"
     },
@@ -33,7 +49,12 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
-        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app"
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       },
       "channel": "preview"
     },
@@ -44,7 +65,12 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
-        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app"
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       },
       "channel": "preview2"
     },
@@ -56,7 +82,12 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
-        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app"
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       }
     },
     "preview4": {
@@ -65,15 +96,26 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
-        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app"
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       },
       "channel": "preview4"
     },
     "production": {
       "channel": "production",
+      "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-production-f8f5704e.up.railway.app",
-        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app"
+        "EXPO_PUBLIC_RIDE_URL": "https://backend-production-f8f5704e.up.railway.app",
+        "EXPO_PUBLIC_GOOGLE_MAPS_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_PLACES_KEY": "AIzaSyCHV2lvadWJcun7AckxH6skxxQojgePinI",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "779242249192-8s6kjkga5bv068jk8hv4gg9qc0o8da5d.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "779242249192-n6vn0lu0hag9qav6che393ha6o0tbm5k.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "779242249192-vbj6sl8tleb74qab64659603in20t984.apps.googleusercontent.com"
       },
       "android": {
         "buildType": "app-bundle"

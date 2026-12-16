@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Text } from "react-native";
+
 import { router } from "expo-router";
 import { Screen } from "../../components/ui/Screen";
 import { Field } from "../../components/ui/Field";
@@ -10,6 +10,7 @@ import { authDraft, clearAuthDraft } from "../../lib/authDraft";
 import { saveSession } from "../../lib/session";
 import { useCustomerStore } from "../../store/useCustomerStore";
 import { uid } from "../../lib/format";
+import { Text } from "../../components/ui/Typography";
 
 export default function Reset() {
   const palette = usePalette();
@@ -41,12 +42,15 @@ export default function Reset() {
           }),
         });
         await saveSession(body.token, body.refresh);
+        completeAuth(authDraft.phone);
+        const { syncCustomerProfileFromApi } = await import("../../lib/syncProfile");
+        await syncCustomerProfileFromApi();
       } else {
         await saveSession(uid("tok"), uid("ref"));
+        completeAuth(authDraft.phone);
       }
-      completeAuth(authDraft.phone);
       clearAuthDraft();
-      router.replace("/");
+      router.replace("/(app)/home");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "The password was not saved.");
     } finally {

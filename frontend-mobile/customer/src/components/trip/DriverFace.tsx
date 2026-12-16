@@ -1,6 +1,7 @@
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { Image } from "expo-image";
 import { usePalette } from "../../theme/Theme";
+import { Text } from "../ui/Typography";
 
 /** Round portrait beside a driver's name. Shows the photo when the ride service sends one. */
 export function DriverFace({ name, photo, size = 52 }: { name: string; photo?: string; size?: number }) {

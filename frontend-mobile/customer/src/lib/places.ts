@@ -1,5 +1,6 @@
 import * as Location from "expo-location";
 import { uid } from "./format";
+import { kmBetween } from "./geo";
 import { placesKey } from "./api";
 import type { Pin } from "./geo";
 
@@ -8,8 +9,35 @@ export type Place = Pin & {
   label: string;
 };
 
+/** Airports that carry the fixed airport pickup add-on. */
+export const airportPickups: Place[] = [
+  { id: "abj-airport", label: "Nnamdi Azikiwe International Airport, Abuja", latitude: 9.0065, longitude: 7.2631 },
+  { id: "los-airport", label: "Murtala Muhammed International Airport, Lagos", latitude: 6.5774, longitude: 3.3212 },
+];
+
+/** A pin this close to a terminal counts as an airport pickup. */
+const AIRPORT_PICKUP_KM = 2;
+
+/**
+ * True for a pickup at an airport terminal. Used to add the fixed airport fee
+ * to the quote; an “Airport Road” address is not a terminal.
+ */
+export function isAirportPickup(
+  place: { id?: string; label?: string; latitude?: number; longitude?: number } | null | undefined,
+) {
+  if (!place) return false;
+  if (place.id && airportPickups.some((airport) => airport.id === place.id)) return true;
+  if (Number.isFinite(place.latitude) && Number.isFinite(place.longitude)) {
+    const point = { latitude: place.latitude!, longitude: place.longitude! };
+    if (airportPickups.some((airport) => kmBetween(point, airport) <= AIRPORT_PICKUP_KM)) return true;
+  }
+  const label = (place.label || "").trim();
+  return /\b(international airport|airport terminal)\b/i.test(label) || /nnamdi azikiwe|murtala muhammed/i.test(label);
+}
+
 /** Places already named on the desk. Used when Places has no key. */
 export const deskPlaces: Place[] = [
+  ...airportPickups,
   { id: "wuse-market", label: "Wuse Market, Abuja", latitude: 9.0674, longitude: 7.4833 },
   { id: "jabi-lake", label: "Jabi Lake Mall, Abuja", latitude: 9.0762, longitude: 7.4255 },
   { id: "garki-hospital", label: "Garki Hospital, Abuja", latitude: 9.0336, longitude: 7.4921 },
