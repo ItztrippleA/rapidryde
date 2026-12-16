@@ -59,6 +59,22 @@ export type SessionRow = {
   promoCode?: string;
   earnings?: number;
   payment?: string;
+  paymentStatus?: "unpaid" | "pending" | "paid";
+  paymentRef?: string | null;
+  paidAt?: number | null;
+  paymentChannel?: string | null;
+  paymentSettlement?: {
+    provider: string;
+    reference: string;
+    subaccountCode: string;
+    subaccountName?: string;
+    amount: number;
+    driverShare: number;
+    platformShare: number;
+    promoTopUp?: number;
+    paystackFee?: number | null;
+    settledAt?: number;
+  } | null;
   note?: string;
   /** Cancelled-trip money hold until desk approves/rejects. */
   settlementStatus?: "none" | "pending_review" | "approved" | "rejected" | "settled";
@@ -452,6 +468,61 @@ export function RideDetailDialog({
                       value={`${ride.promoCode}${ride.promoDiscount ? ` · −${naira(ride.promoDiscount)}` : ""}`}
                       color="#175CD3"
                     />
+                  ) : null}
+                  <Fact
+                    label="Payment status"
+                    value={
+                      (ride.payment === "card" || ride.payment === "transfer")
+                        ? ride.paymentStatus === "paid"
+                          ? "Paid · Paystack split"
+                          : ride.paymentStatus === "pending"
+                            ? "Awaiting card payment"
+                            : "Unpaid"
+                        : "Settled by ledger"
+                    }
+                    color={ride.paymentStatus === "paid" ? "#067647" : "#B54708"}
+                  />
+                  {ride.paymentRef ? (
+                    <Fact label="Payment reference" value={ride.paymentRef} />
+                  ) : null}
+                  {ride.paymentSettlement ? (
+                    <>
+                      <Fact
+                        label="Driver split"
+                        value={naira(ride.paymentSettlement.driverShare)}
+                        color="#067647"
+                      />
+                      <Fact
+                        label="Platform share"
+                        value={naira(ride.paymentSettlement.platformShare)}
+                        color="#B54708"
+                      />
+                      {ride.paymentSettlement.promoTopUp ? (
+                        <Fact
+                          label="Promo top-up to driver"
+                          value={naira(ride.paymentSettlement.promoTopUp)}
+                          color="#175CD3"
+                        />
+                      ) : null}
+                      {ride.paymentSettlement.paystackFee != null ? (
+                        <Fact
+                          label="Paystack fee"
+                          value={naira(ride.paymentSettlement.paystackFee)}
+                        />
+                      ) : null}
+                      <Fact
+                        label="Driver account"
+                        value={`${ride.paymentSettlement.subaccountName || "Driver"} · ${ride.paymentSettlement.subaccountCode}`}
+                      />
+                      <Fact
+                        label="Paid at"
+                        value={
+                          ride.paidAt
+                            ? new Date(ride.paidAt).toLocaleString()
+                            : "—"
+                        }
+                      />
+                    </>
                   ) : null}
                 </FactGrid>
               </DetailSection>

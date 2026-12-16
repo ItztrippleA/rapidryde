@@ -16,6 +16,8 @@ import Typography from "@mui/material/Typography";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useEdit, useSession } from "@/components/access/Gate";
+// Dojah reverted for now; manual review only.
+// import { DojahCheck } from "@/components/kyc/DojahCheck";
 import { Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { cityLabel, naira, titleCase } from "@/lib/format";
@@ -40,6 +42,12 @@ type CustomerRow = {
   identityStatus?: string;
   maskedNin?: string | null;
   slipUrl?: string | null;
+  provider?: string | null;
+  verifiedAt?: number | null;
+  failureReason?: string | null;
+  matchConfidence?: number | null;
+  slipAttached?: boolean;
+  consented?: boolean;
   status: string;
   rating: number;
   trips: number;
@@ -434,8 +442,6 @@ export function CustomersView() {
             <DetailLine label="Joined" value={selected.joined} />
 
             <Section>IDENTITY</Section>
-            <DetailLine label="Status" value={selected.identityStatus || selected.ninStatus} />
-            <DetailLine label="Masked NIN" value={selected.maskedNin} />
             <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, py: 0.6, borderBottom: "1px solid", borderColor: "divider" }}>
               <Typography sx={{ fontSize: 13, color: "text.secondary" }}>NIN photo</Typography>
               {selected.slipUrl ? (

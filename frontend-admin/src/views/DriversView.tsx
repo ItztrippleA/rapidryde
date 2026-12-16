@@ -19,6 +19,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { DriverActivity } from "@/components/drivers/DriverActivity";
 import { Confirm, Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { useEdit } from "@/components/access/Gate";
+// Dojah reverted for now; manual review only.
+// import { DojahCheck } from "@/components/kyc/DojahCheck";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { emptyDriverProfile, maskAccount, readyToGoLive, withProfile } from "@/lib/drivers";
 import { bankNames, listed, relationships } from "@/lib/options";
@@ -83,7 +85,16 @@ type AppRow = {
     status: string;
   };
   inspection: { status: string; scheduledAt: number | null; note: string };
-  bank: { bankName: string; maskedAccount: string; status: string };
+  bank: {
+    bankName: string;
+    bankCode?: string;
+    maskedAccount: string;
+    accountName?: string;
+    subaccountCode?: string;
+    payoutStatus?: string;
+    status: string;
+    verifiedAt?: number | null;
+  };
   emergency: { name: string; relationship: string; phone: string };
 };
 
@@ -499,18 +510,6 @@ export function DriversView() {
               <DetailLine label="City" value={selected.city} />
 
               <Section>IDENTITY</Section>
-              <DetailLine label="Status" value={selected.identity.status} />
-              <DetailLine label="Masked NIN" value={selected.identity.maskedNin} />
-              <DetailLine
-                label="Face match"
-                value={
-                  typeof selected.identity.matchConfidence === "number"
-                    ? `${Math.round(selected.identity.matchConfidence)}%`
-                    : null
-                }
-              />
-              <DetailLine label="Provider" value={selected.identity.provider} />
-              <DetailLine label="Slip attached" value={selected.identity.slipAttached ? "Yes" : "No"} />
               <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, py: 0.6, borderBottom: "1px solid", borderColor: "divider" }}>
                 <Typography sx={{ fontSize: 13, color: "text.secondary" }}>NIN photo</Typography>
                 {selected.identity.slipUrl ? (
@@ -521,9 +520,6 @@ export function DriversView() {
                   <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
                 )}
               </Box>
-              <DetailLine label="Consented" value={selected.identity.consented ? "Yes" : "No"} />
-              <DetailLine label="Failure" value={selected.identity.failureReason} />
-              <DetailLine label="Verified at" value={when(selected.identity.verifiedAt)} />
 
               <Section>LICENCE</Section>
               <DetailLine label="Status" value={selected.licence.status} />
@@ -550,6 +546,19 @@ export function DriversView() {
               <DetailLine label="Status" value={selected.bank.status} />
               <DetailLine label="Bank" value={selected.bank.bankName} />
               <DetailLine label="Account (last 4)" value={selected.bank.maskedAccount} />
+              <DetailLine label="Account name" value={selected.bank.accountName || "—"} />
+              <DetailLine
+                label="Paystack split"
+                value={
+                  selected.bank.subaccountCode
+                    ? `Ready · ${selected.bank.subaccountCode}`
+                    : "Not set up — driver must confirm bank account"
+                }
+              />
+              <DetailLine
+                label="Verified at"
+                value={when(selected.bank.verifiedAt ?? null)}
+              />
 
               <Section>EMERGENCY</Section>
               <DetailLine label="Name" value={selected.emergency.name} />
