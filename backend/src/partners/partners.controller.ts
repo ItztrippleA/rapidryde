@@ -84,13 +84,13 @@ export class PartnersController {
     });
   }
 
-  /** Admin desk: fetch live Dojah status for a NIN without storing it. */
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
-  @Post('admin/kyc/dojah-status')
-  async dojahStatus(@Body() body: DojahStatusDto) {
-    return this.kyc.lookupNinForAdmin(body.nin);
-  }
+  /** Admin desk: fetch live Dojah status for a NIN without storing it. Disabled for now. */
+  // @UseGuards(JwtAuthGuard, RolesGuard)
+  // @Roles('admin')
+  // @Post('admin/kyc/dojah-status')
+  // async dojahStatus(@Body() body: DojahStatusDto) {
+  //   return this.kyc.lookupNinForAdmin(body.nin);
+  // }
 
   /**
    * Driver payout setup: resolve the bank account with Paystack and create or

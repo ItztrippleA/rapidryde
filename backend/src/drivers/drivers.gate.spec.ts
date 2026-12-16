@@ -9,6 +9,10 @@ import { DriversService } from './drivers.service';
 
 describe('DriversService duty approval gate', () => {
   const subscriptions = { assertCanGoOnline: jest.fn() };
+  const commission = {
+    assertCanGoOnline: jest.fn(),
+    status: jest.fn(),
+  };
 
   function harness(status: string) {
     const store = {
@@ -17,7 +21,11 @@ describe('DriversService duty approval gate', () => {
       assertPresenceOnline: jest.fn().mockResolvedValue({ online: true }),
     };
     return {
-      service: new DriversService(store as never, subscriptions as never),
+      service: new DriversService(
+        store as never,
+        subscriptions as never,
+        commission as never,
+      ),
       store,
     };
   }
@@ -27,6 +35,13 @@ describe('DriversService duty approval gate', () => {
     subscriptions.assertCanGoOnline.mockResolvedValue({
       active: true,
       status: 'active',
+    });
+    commission.assertCanGoOnline.mockResolvedValue({
+      debt: 0,
+      graceLimit: 2,
+      graceUsed: 0,
+      tripsLeft: 2,
+      blocked: false,
     });
   });
 
@@ -54,6 +69,19 @@ describe('DriversService duty approval gate', () => {
     await service.goOnline('driver-1', {});
 
     expect(subscriptions.assertCanGoOnline).toHaveBeenCalledWith('driver-1');
+    expect(commission.assertCanGoOnline).toHaveBeenCalledWith('driver-1');
     expect(store.assertPresenceOnline).toHaveBeenCalled();
+  });
+
+  it('refuses duty while pending commission blocks the driver', async () => {
+    const { service, store } = harness('active');
+    commission.assertCanGoOnline.mockRejectedValueOnce(
+      new ForbiddenException({ code: 'commission_pending' }),
+    );
+
+    await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
+      response: { code: 'commission_pending' },
+    });
+    expect(store.assertPresenceOnline).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { PgStore } from '../storage/pg-store';
+import { CommissionService } from './commission.service';
 import type {
   LedgerDirection,
   LedgerEntry,
@@ -19,7 +20,10 @@ import type {
 export class LedgerService {
   private readonly log = new Logger(LedgerService.name);
 
-  constructor(private readonly store: PgStore) {}
+  constructor(
+    private readonly store: PgStore,
+    private readonly commission: CommissionService,
+  ) {}
 
   private makeId() {
     return `led_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
@@ -145,6 +149,10 @@ export class LedgerService {
         });
       }
       // card / transfer: Paystack Split pays the driver subaccount directly.
+    }
+
+    if (ride.driverId) {
+      await this.commission.recordRideSettlement(ride);
     }
 
     return { posted, rideId: ride.id, payment: ride.payment };

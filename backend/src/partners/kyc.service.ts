@@ -53,16 +53,17 @@ export class KycService {
     const user = await this.store.findUserById(userId);
     if (!user) throw new NotFoundException('User not found');
 
-    // Fallback manual-review path: collect the NIN + uploaded NIN photo and
-    // leave the account pending. Used only when Dojah is off (KYC_AUTO_VERIFY=false)
-    // or the Dojah keys are not configured.
-    if (!this.autoVerifyEnabled()) {
-      return this.recordForReview(user, {
-        nin,
-        slipAttached: Boolean(input.slipAttached),
-        slipUrl: input.slipUrl,
-      });
-    }
+    // Dojah auto-verify is disabled for now. Collect the NIN + uploaded NIN photo
+    // and leave the account pending for admin approval. The Dojah branch below is
+    // commented out and kept for later use.
+    return this.recordForReview(user, {
+      nin,
+      slipAttached: Boolean(input.slipAttached),
+      slipUrl: input.slipUrl,
+    });
+
+    /* --- Dojah auto-verify (disabled) ---
+    if (false) {
 
     const selfie = input.selfieImage?.trim() || '';
 
@@ -223,32 +224,13 @@ export class KycService {
     };
     this.log.log(`[kyc/nin] client response=${JSON.stringify(payload)}`);
     return payload;
+    }
+    */
   }
 
-  /** Admin-only live Dojah NIN lookup. The NIN is not stored. */
-  async lookupNinForAdmin(ninRaw: string) {
-    const nin = String(ninRaw || '').replace(/\D/g, '');
-    if (!/^\d{11}$/.test(nin)) {
-      throw new BadRequestException('Enter a valid 11-digit NIN.');
-    }
-    const result = await this.dojah.lookupNin(nin);
-    const found = Boolean(
-      result.firstName.trim() ||
-        result.lastName.trim() ||
-        result.birthdate.trim(),
-    );
-    return {
-      found,
-      status: found ? 'verified' : 'not_found',
-      masked: maskNin(nin),
-      firstName: result.firstName || undefined,
-      middleName: result.middleName || undefined,
-      lastName: result.lastName || undefined,
-      gender: result.gender || undefined,
-      birthdate: result.birthdate || undefined,
-      provider: 'dojah',
-      checkedAt: Date.now(),
-    };
+  /** Admin-only live Dojah NIN lookup. Disabled for now (Dojah reverted). */
+  async lookupNinForAdmin(_ninRaw: string) {
+    throw new BadRequestException('Dojah lookup is disabled.');
   }
 
   /** Automated NIN + face checks are on by default when Dojah is configured. */

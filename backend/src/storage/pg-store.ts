@@ -382,6 +382,21 @@ CREATE TABLE IF NOT EXISTS driver_subscriptions (
 );
 CREATE INDEX IF NOT EXISTS driver_subscriptions_driver_idx ON driver_subscriptions (driver_id, expires_at DESC);
 CREATE INDEX IF NOT EXISTS driver_subscriptions_status_idx ON driver_subscriptions (status, expires_at);
+
+CREATE TABLE IF NOT EXISTS driver_commission_effects (
+  ride_id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS driver_commission_effects_driver_idx ON driver_commission_effects (driver_id);
+
+CREATE TABLE IF NOT EXISTS driver_commission_grace_trips (
+  ride_id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS driver_commission_grace_driver_idx ON driver_commission_grace_trips (driver_id);
 `;
 
 @Injectable()
@@ -2379,6 +2394,82 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         entry: this.mapLedgerEntry(inserted.rows[0]),
         created: true,
         balance: Number(wallet.rows[0].balance),
+      };
+    });
+  }
+
+  /** Net wallet effect of one ride for one user (credits minus debits). */
+  async sumLedgerForRideDriver(rideId: string, userId: string): Promise<number> {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount ELSE -amount END), 0) AS delta
+       FROM ledger_entries WHERE ride_id = $1 AND user_id = $2`,
+      [rideId, userId],
+    );
+    return Number(rows[0]?.delta || 0);
+  }
+
+  async countCommissionGraceTrips(driverId: string): Promise<number> {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*)::int AS count FROM driver_commission_grace_trips WHERE driver_id = $1`,
+      [driverId],
+    );
+    return Number(rows[0]?.count || 0);
+  }
+
+  /**
+   * Record the commission effect of a settled ride once. A ride that clears
+   * the debt or starts a fresh debt resets the grace count; a ride taken while
+   * debt stays unpaid uses one of the two grace trips. Retries are no-ops.
+   */
+  async applyCommissionRideEffect(opts: {
+    rideId: string;
+    driverId: string;
+    balanceAfter: number;
+    rideDelta: number;
+    now: number;
+  }): Promise<{
+    outcome: 'cleared' | 'debt_started' | 'grace_trip';
+    graceUsed: number;
+  }> {
+    const debtBefore = Math.max(0, -(opts.balanceAfter - opts.rideDelta));
+    const debtAfter = Math.max(0, -opts.balanceAfter);
+    const outcome: 'cleared' | 'debt_started' | 'grace_trip' =
+      debtAfter <= 0
+        ? 'cleared'
+        : debtBefore <= 0
+          ? 'debt_started'
+          : 'grace_trip';
+    return this.withTx(async (client) => {
+      const claimed = await client.query(
+        `INSERT INTO driver_commission_effects (
+           ride_id, driver_id, outcome, created_at
+         ) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (ride_id) DO NOTHING
+         RETURNING ride_id`,
+        [opts.rideId, opts.driverId, outcome, opts.now],
+      );
+      if (claimed.rowCount) {
+        if (outcome === 'grace_trip') {
+          await client.query(
+            `INSERT INTO driver_commission_grace_trips (ride_id, driver_id, created_at)
+             VALUES ($1,$2,$3)
+             ON CONFLICT (ride_id) DO NOTHING`,
+            [opts.rideId, opts.driverId, opts.now],
+          );
+        } else {
+          await client.query(
+            `DELETE FROM driver_commission_grace_trips WHERE driver_id = $1`,
+            [opts.driverId],
+          );
+        }
+      }
+      const count = await client.query(
+        `SELECT COUNT(*)::int AS count FROM driver_commission_grace_trips WHERE driver_id = $1`,
+        [opts.driverId],
+      );
+      return {
+        outcome,
+        graceUsed: Number(count.rows[0]?.count || 0),
       };
     });
   }

@@ -196,6 +196,13 @@ export class DriversController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('driver')
+  @Get('drivers/me/commission')
+  commission(@Req() req: { user: JwtPayload }) {
+    return this.drivers.commissionStatus(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('driver')
   @Post('drivers/me/online')
   online(@Req() req: { user: JwtPayload }, @Body() body: PresenceDto) {
     return this.drivers.goOnline(req.user.sub, body);

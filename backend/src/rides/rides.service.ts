@@ -26,6 +26,7 @@ import {
   hasPaystackSubaccount,
   RidePaymentsService,
 } from '../wallet/ride-payments.service';
+import { CommissionService } from '../wallet/commission.service';
 import { RideBus } from './ride-bus';
 import {
   makePickupPin,
@@ -208,6 +209,7 @@ export class RidesService {
     private readonly routing: RoutingService,
     private readonly waiting: WaitingService,
     private readonly ridePayments: RidePaymentsService,
+    private readonly commission: CommissionService,
     private readonly bus: RideBus,
   ) {}
 
@@ -1926,6 +1928,7 @@ export class RidesService {
     if (next.payment === 'card' || next.payment === 'transfer') {
       await this.ridePayments.assertDriverPayoutReady(driverId);
     }
+    await this.commission.assertCanTakeRide(driverId);
     if (next.alongJoinPending && !opts?.byAdmin) {
       throw new BadRequestException(
         'Waiting for the other passenger to approve the Along share',

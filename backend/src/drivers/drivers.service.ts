@@ -8,6 +8,7 @@ import { alongDestination, endOfDayMs, kmBetween } from '../lib/geo';
 import { suggestVehicleClass } from '../lib/vehicle-class';
 import { PgStore } from '../storage/pg-store';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import { CommissionService } from '../wallet/commission.service';
 import type {
   DriverApplication,
   StoredUser,
@@ -43,7 +44,12 @@ export class DriversService {
   constructor(
     private readonly store: PgStore,
     private readonly subscriptions: SubscriptionsService,
+    private readonly commission: CommissionService,
   ) {}
+
+  commissionStatus(driverId: string) {
+    return this.commission.status(driverId);
+  }
 
   async goOnline(
     driverId: string,
@@ -67,6 +73,7 @@ export class DriversService {
     if (!onLiveTrip) {
       await this.assertApprovedForDuty(driverId);
       await this.subscriptions.assertCanGoOnline(driverId);
+      await this.commission.assertCanGoOnline(driverId);
     }
     const latitude =
       body.latitude != null && Number.isFinite(body.latitude)
