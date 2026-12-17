@@ -182,6 +182,20 @@ export class DriversService {
         message: 'Add your vehicle information before going online.',
       });
     }
+
+    const bank = (application?.bank || {}) as Record<string, unknown>;
+    const bankStatus = textField(bank.status);
+    const bankComplete = Boolean(
+      textField(bank.bankName, bank.name) &&
+        textField(bank.maskedAccount, bank.accountLast4) &&
+        bankStatus !== 'failed',
+    );
+    if (!bankComplete) {
+      throw new ForbiddenException({
+        code: 'bank_required',
+        message: 'Add your bank details before going online.',
+      });
+    }
   }
 
   async savePreferences(

@@ -34,6 +34,12 @@ describe('DriversService duty approval gate', () => {
         photoUri: 'file:///car.jpg',
         insuranceUri: 'file:///insurance.jpg',
       },
+      bank: {
+        bankName: 'Zenith Bank',
+        bankCode: '057',
+        maskedAccount: '******1234',
+        status: 'verified',
+      },
     };
   }
 
@@ -132,6 +138,23 @@ describe('DriversService duty approval gate', () => {
 
     await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
       response: { code: 'vehicle_required' },
+    });
+    expect(subscriptions.assertCanGoOnline).not.toHaveBeenCalled();
+    expect(store.assertPresenceOnline).not.toHaveBeenCalled();
+  });
+
+  it('refuses duty without bank details', async () => {
+    const application = completeApplication();
+    application.bank = {
+      bankName: '',
+      bankCode: '',
+      maskedAccount: '',
+      status: 'missing',
+    };
+    const { service, store } = harness('active', application);
+
+    await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
+      response: { code: 'bank_required' },
     });
     expect(subscriptions.assertCanGoOnline).not.toHaveBeenCalled();
     expect(store.assertPresenceOnline).not.toHaveBeenCalled();
