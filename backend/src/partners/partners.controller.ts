@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import {
   IsBoolean,
   IsNumber,
@@ -14,6 +14,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import type { JwtPayload } from '../auth/auth.types';
 import { JobsService } from '../queue/jobs.service';
 import { RidePaymentsService } from '../wallet/ride-payments.service';
+import { PaystackService } from '../wallet/paystack.service';
 import { KycService } from './kyc.service';
 
 class NinDto {
@@ -70,7 +71,14 @@ export class PartnersController {
     private readonly jobs: JobsService,
     private readonly kyc: KycService,
     private readonly ridePayments: RidePaymentsService,
+    private readonly paystack: PaystackService,
   ) {}
+
+  /** Bank picker list for the driver and admin apps, from Paystack with a cached fallback. */
+  @Get('banks')
+  async banks() {
+    return { banks: await this.paystack.listBanks() };
+  }
 
   @UseGuards(JwtAuthGuard)
   @Post('kyc/nin')

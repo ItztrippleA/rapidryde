@@ -30,6 +30,30 @@ type PaystackSubaccountInput = {
   phone?: string;
 };
 
+export type PaystackBank = { name: string; code: string };
+
+/** Used only when Paystack cannot be reached, so the picker still loads. */
+const FALLBACK_BANKS: PaystackBank[] = [
+  { name: 'Access Bank', code: '044' },
+  { name: 'Citibank Nigeria', code: '023' },
+  { name: 'Ecobank', code: '050' },
+  { name: 'Fidelity Bank', code: '070' },
+  { name: 'First Bank', code: '011' },
+  { name: 'FCMB', code: '214' },
+  { name: 'GTBank', code: '058' },
+  { name: 'Keystone Bank', code: '082' },
+  { name: 'Polaris Bank', code: '076' },
+  { name: 'Stanbic IBTC', code: '221' },
+  { name: 'Sterling Bank', code: '232' },
+  { name: 'UBA', code: '033' },
+  { name: 'Union Bank', code: '032' },
+  { name: 'Unity Bank', code: '215' },
+  { name: 'Wema Bank', code: '035' },
+  { name: 'Zenith Bank', code: '057' },
+];
+
+const BANK_CACHE_MS = 24 * 60 * 60 * 1000;
+
 /**
  * Thin Paystack client. The secret key never leaves the server; the mobile app
  * only ever sees the authorization URL for a transaction we created.
@@ -37,6 +61,7 @@ type PaystackSubaccountInput = {
 @Injectable()
 export class PaystackService {
   private readonly log = new Logger(PaystackService.name);
+  private bankCache: { at: number; banks: PaystackBank[] } | null = null;
 
   constructor(private readonly config: ConfigService) {}
 
@@ -109,6 +134,61 @@ export class PaystackService {
         ...(input.split ? { split: input.split } : {}),
       }),
     });
+  }
+
+  /**
+   * Nigerian banks that can receive transfers, straight from Paystack. Cached
+   * for a day so the picker in both apps stays current without extra calls.
+   */
+  async listBanks(): Promise<PaystackBank[]> {
+    if (this.bankCache && Date.now() - this.bankCache.at < BANK_CACHE_MS) {
+      return this.bankCache.banks;
+    }
+    if (!this.isConfigured()) {
+      return this.bankCache?.banks ?? FALLBACK_BANKS;
+    }
+    type Row = {
+      name?: string;
+      code?: string;
+      active?: boolean;
+      is_deleted?: boolean;
+      currency?: string;
+      supports_transfer?: boolean;
+    };
+    try {
+      const rows: Row[] = [];
+      for (let page = 1; page <= 10; page++) {
+        const data = await this.call<Row[]>(
+          `/bank?country=nigeria&currency=NGN&perPage=100&page=${page}`,
+        );
+        if (!Array.isArray(data) || data.length === 0) break;
+        rows.push(...data);
+        if (data.length < 100) break;
+      }
+      const seen = new Set<string>();
+      const banks: PaystackBank[] = [];
+      for (const row of rows) {
+        const name = String(row.name || '').trim();
+        const code = String(row.code || '').trim();
+        if (!name || !code) continue;
+        if (row.active === false || row.is_deleted === true) continue;
+        if (row.supports_transfer === false) continue;
+        if (row.currency && row.currency.toUpperCase() !== 'NGN') continue;
+        if (seen.has(code)) continue;
+        seen.add(code);
+        banks.push({ name, code });
+      }
+      if (!banks.length) throw new Error('Empty bank list');
+      banks.sort((a, b) => a.name.localeCompare(b.name));
+      this.bankCache = { at: Date.now(), banks };
+      return banks;
+    } catch (err) {
+      this.log.warn(
+        'Could not load banks from Paystack; using the fallback list.',
+        err instanceof Error ? err.message : String(err),
+      );
+      return this.bankCache?.banks ?? FALLBACK_BANKS;
+    }
   }
 
   /** Resolve a Nigerian account and return the account holder name. */
