@@ -1,3 +1,5 @@
+import { api } from "./api";
+
 export const bankNames = [
   "Access Bank",
   "Citibank Nigeria",
@@ -35,6 +37,28 @@ export const bankCodes: Record<string, string> = {
   "Wema Bank": "035",
   "Zenith Bank": "057",
 };
+
+export type BankOption = { name: string; code: string };
+
+let bankCache: BankOption[] | null = null;
+
+const localBanks = (): BankOption[] => bankNames.map((name) => ({ name, code: bankCodes[name] || "" }));
+
+/** Bank list from the API (which reads it from Paystack), with a local fallback. */
+export async function loadBanks(): Promise<BankOption[]> {
+  if (bankCache) return bankCache;
+  try {
+    const data = await api<{ banks?: BankOption[] }>("/banks");
+    const list = (data?.banks || []).filter((item) => item?.name && item?.code);
+    if (list.length) {
+      bankCache = list;
+      return list;
+    }
+  } catch {
+    /* keep the local list when the API is offline */
+  }
+  return localBanks();
+}
 
 export const relationships = ["Spouse", "Parent", "Sibling", "Friend", "Other"] as const;
 

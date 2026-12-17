@@ -23,7 +23,7 @@ import { useEdit } from "@/components/access/Gate";
 // import { DojahCheck } from "@/components/kyc/DojahCheck";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { emptyDriverProfile, maskAccount, readyToGoLive, withProfile } from "@/lib/drivers";
-import { bankCodes, bankNames, listed, relationships } from "@/lib/options";
+import { bankNames, listed, loadBanks, relationships, type BankOption } from "@/lib/options";
 import { cityLabel, naira, titleCase, uid } from "@/lib/format";
 import type { Driver, DriverProfile } from "@/lib/types";
 import { useAdminStore } from "@/store/useAdminStore";
@@ -196,6 +196,23 @@ export function DriversView() {
   const [liveDraft, setLiveDraft] = useState<AppRow | null>(null);
   const [savingLive, setSavingLive] = useState(false);
   const [liveNin, setLiveNin] = useState("");
+  const [bankList, setBankList] = useState<BankOption[]>(() =>
+    bankNames.map((name) => ({ name, code: "" })),
+  );
+  const bankNamesLive = useMemo(() => bankList.map((item) => item.name), [bankList]);
+  const bankCodeOf = (name: string) =>
+    bankList.find((item) => item.name === name)?.code || "";
+
+  useEffect(() => {
+    if (!live) return;
+    let active = true;
+    void loadBanks().then((list) => {
+      if (active) setBankList(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [live]);
 
   const openDriver = useCallback(async (row: AppRow) => {
     setSelected(row);
@@ -808,12 +825,12 @@ export function DriversView() {
                   const bankName = event.target.value;
                   patchLiveBank({
                     bankName,
-                    bankCode: bankCodes[bankName] || liveDraft.bank.bankCode || "",
+                    bankCode: bankCodeOf(bankName) || liveDraft.bank.bankCode || "",
                   });
                 }}
               >
                 <MenuItem value="">Not set</MenuItem>
-                {listed(liveDraft.bank.bankName || "", bankNames).map((name) => (
+                {listed(liveDraft.bank.bankName || "", bankNamesLive).map((name) => (
                   <MenuItem key={name} value={name}>
                     {name}
                   </MenuItem>
@@ -1065,7 +1082,7 @@ export function DriversView() {
             <Section>PAYOUT AND EMERGENCY</Section>
             <TextField select label="Bank" value={draft.profile?.bankName ?? ""} onChange={(event) => patchProfile({ bankName: event.target.value })}>
               <MenuItem value="">Not set</MenuItem>
-              {listed(draft.profile?.bankName ?? "", bankNames).map((name) => (
+              {listed(draft.profile?.bankName ?? "", bankNamesLive).map((name) => (
                 <MenuItem key={name} value={name}>
                   {name}
                 </MenuItem>
