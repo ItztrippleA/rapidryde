@@ -14,10 +14,34 @@ describe('DriversService duty approval gate', () => {
     status: jest.fn(),
   };
 
-  function harness(status: string) {
+  function completeApplication() {
+    return {
+      identity: {
+        maskedNin: '*******1234',
+        slipAttached: true,
+        slipUrl: 'file:///nin-slip.jpg',
+      },
+      vehicle: {
+        make: 'Toyota',
+        model: 'Camry',
+        year: '2015',
+        colour: 'Black',
+        plate: 'ABC-123',
+        category: 'Sedan',
+        fuelType: 'Fuel',
+        insuranceExpiry: '2030-01-01',
+        regUri: 'file:///reg.jpg',
+        photoUri: 'file:///car.jpg',
+        insuranceUri: 'file:///insurance.jpg',
+      },
+    };
+  }
+
+  function harness(status: string, application = completeApplication()) {
     const store = {
       getPresence: jest.fn().mockResolvedValue(null),
       findUserById: jest.fn().mockResolvedValue({ id: 'driver-1', status }),
+      getDriverApplication: jest.fn().mockResolvedValue(application),
       assertPresenceOnline: jest.fn().mockResolvedValue({ online: true }),
     };
     return {
@@ -82,6 +106,34 @@ describe('DriversService duty approval gate', () => {
     await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
       response: { code: 'commission_pending' },
     });
+    expect(store.assertPresenceOnline).not.toHaveBeenCalled();
+  });
+
+  it('refuses duty without a NIN and NIN photo', async () => {
+    const application = completeApplication();
+    application.identity = {
+      maskedNin: '*******1234',
+      slipAttached: false,
+      slipUrl: '',
+    };
+    const { service, store } = harness('active', application);
+
+    await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
+      response: { code: 'identity_required' },
+    });
+    expect(subscriptions.assertCanGoOnline).not.toHaveBeenCalled();
+    expect(store.assertPresenceOnline).not.toHaveBeenCalled();
+  });
+
+  it('refuses duty without vehicle information', async () => {
+    const application = completeApplication();
+    application.vehicle = { ...application.vehicle, make: '' };
+    const { service, store } = harness('active', application);
+
+    await expect(service.goOnline('driver-1', {})).rejects.toMatchObject({
+      response: { code: 'vehicle_required' },
+    });
+    expect(subscriptions.assertCanGoOnline).not.toHaveBeenCalled();
     expect(store.assertPresenceOnline).not.toHaveBeenCalled();
   });
 });

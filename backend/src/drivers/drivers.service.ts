@@ -72,6 +72,7 @@ export class DriversService {
     );
     if (!onLiveTrip) {
       await this.assertApprovedForDuty(driverId);
+      await this.assertDutyDocuments(driverId);
       await this.subscriptions.assertCanGoOnline(driverId);
       await this.commission.assertCanGoOnline(driverId);
     }
@@ -124,6 +125,63 @@ export class DriversService {
         : 'Your account is still under review. You can go online once the desk approves your documents.',
       status: user?.status ?? 'missing',
     });
+  }
+
+  /**
+   * NIN number + NIN slip photo and vehicle details must be on file before
+   * dispatch duty. The driver app shows the same gate before calling this API.
+   */
+  private async assertDutyDocuments(driverId: string) {
+    const [user, application] = await Promise.all([
+      this.store.findUserById(driverId),
+      this.store.getDriverApplication(driverId),
+    ]);
+    const userIdentity = (user?.identity || {}) as Record<string, unknown>;
+    const appIdentity = (application?.identity || {}) as Record<
+      string,
+      unknown
+    >;
+    const maskedNin = textField(
+      userIdentity.maskedNin,
+      appIdentity.maskedNin,
+    );
+    const hasSlipPhoto = Boolean(
+      userIdentity.slipAttached === true ||
+      appIdentity.slipAttached === true ||
+      textField(
+        userIdentity.slipUrl,
+        appIdentity.slipUrl,
+        appIdentity.slipUri,
+      ),
+    );
+    if (!maskedNin || !hasSlipPhoto) {
+      throw new ForbiddenException({
+        code: 'identity_required',
+        message: 'Add your NIN and NIN photo before going online.',
+      });
+    }
+
+    const vehicle = (application?.vehicle || {}) as Record<string, unknown>;
+    const category = textField(vehicle.category);
+    const vehicleComplete = Boolean(
+      textField(vehicle.make) &&
+      textField(vehicle.model) &&
+      textField(vehicle.year) &&
+      textField(vehicle.colour) &&
+      textField(vehicle.plate) &&
+      category &&
+      (category === 'Keke' || textField(vehicle.fuelType)) &&
+      textField(vehicle.insuranceExpiry) &&
+      textField(vehicle.regUri, vehicle.regUrl) &&
+      textField(vehicle.photoUri, vehicle.photoUrl) &&
+      textField(vehicle.insuranceUri, vehicle.insuranceUrl),
+    );
+    if (!vehicleComplete) {
+      throw new ForbiddenException({
+        code: 'vehicle_required',
+        message: 'Add your vehicle information before going online.',
+      });
+    }
   }
 
   async savePreferences(
@@ -644,7 +702,13 @@ export class DriversService {
         category: textField(vehicle.category),
         fuelType: textField(vehicle.fuelType),
         classId: textField(vehicle.classId, vehicle.class, 'ryde'),
+        vin: textField(vehicle.vin),
+        regUri: textField(vehicle.regUri, vehicle.regUrl),
+        photoUri: textField(vehicle.photoUri, vehicle.photoUrl),
+        insuranceUri: textField(vehicle.insuranceUri, vehicle.insuranceUrl),
         insuranceExpiry: textField(vehicle.insuranceExpiry),
+        roadworthyUri: textField(vehicle.roadworthyUri),
+        roadworthyExpiry: textField(vehicle.roadworthyExpiry),
         status: textField(vehicle.status, 'missing'),
       },
       inspection: {
@@ -745,10 +809,31 @@ export class DriversService {
       });
     }
 
+    const identity = { ...current.identity, ...(body.identity || {}) };
+    const rawNin = textField(identity.nin).replace(/\D/g, '');
+    delete identity.nin;
+    if (/^\d{11}$/.test(rawNin)) {
+      identity.maskedNin = `*******${rawNin.slice(-4)}`;
+    } else {
+      const masked = textField(identity.maskedNin);
+      if (/^\d{11}$/.test(masked)) {
+        identity.maskedNin = `*******${masked.slice(-4)}`;
+      }
+    }
+    if (textField(identity.slipUrl)) {
+      identity.slipAttached = true;
+    }
+    if (
+      (identity.maskedNin || identity.slipAttached) &&
+      (!identity.status || identity.status === 'missing')
+    ) {
+      identity.status = 'pending';
+    }
+
     const next: DriverApplication = {
       ...current,
       profile: { ...current.profile, ...(body.profile || {}) },
-      identity: { ...current.identity, ...(body.identity || {}) },
+      identity,
       licence: { ...current.licence, ...(body.licence || {}) },
       vehicle,
       inspection: { ...current.inspection, ...(body.inspection || {}) },
@@ -761,6 +846,38 @@ export class DriversService {
     await this.store.upsertDriverApplication(next);
 
     const profile = next.profile as Record<string, string>;
+    const userIdentity: UserIdentity = { ...(user.identity || {}) };
+    const identityPatch = body.identity || {};
+    if (typeof identity.maskedNin === 'string' && identity.maskedNin) {
+      userIdentity.maskedNin = identity.maskedNin;
+    }
+    if (Object.prototype.hasOwnProperty.call(identityPatch, 'slipUrl')) {
+      const slipUrl = textField(identity.slipUrl);
+      if (slipUrl) {
+        userIdentity.slipUrl = slipUrl;
+        userIdentity.slipAttached = true;
+      } else {
+        userIdentity.slipUrl = undefined;
+        userIdentity.slipAttached = false;
+      }
+    }
+    if (
+      typeof identity.slipAttached === 'boolean' &&
+      !textField(identity.slipUrl)
+    ) {
+      userIdentity.slipAttached = identity.slipAttached;
+    }
+    if (typeof identity.status === 'string') {
+      userIdentity.status = identity.status as UserIdentity['status'];
+    }
+    if (typeof identity.consented === 'boolean') {
+      userIdentity.consented = identity.consented;
+    }
+    if (userIdentity.maskedNin || userIdentity.slipUrl) {
+      userIdentity.provider = userIdentity.provider || 'manual';
+      userIdentity.updatedAt = Date.now();
+    }
+
     const userPatch: StoredUser = {
       ...user,
       email: body.email ?? user.email,
@@ -776,6 +893,7 @@ export class DriversService {
       state: profile.state || user.state,
       lga: profile.lga || user.lga,
       photoUrl: profile.photoUri || profile.photoUrl || user.photoUrl,
+      identity: userIdentity,
       name:
         [profile.firstName || user.firstName, profile.lastName || user.lastName]
           .filter(Boolean)

@@ -453,6 +453,8 @@ export class AuthService implements OnModuleInit {
             maskedNin: user.identity.maskedNin || null,
             status: user.identity.status || null,
             failureReason: user.identity.failureReason || null,
+            slipUrl: user.identity.slipUrl || null,
+            slipAttached: Boolean(user.identity.slipAttached),
             matchConfidence: user.identity.matchConfidence ?? null,
             consented: Boolean(user.identity.consented),
             provider: user.identity.provider || null,
