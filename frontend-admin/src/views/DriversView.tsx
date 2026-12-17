@@ -23,7 +23,7 @@ import { useEdit } from "@/components/access/Gate";
 // import { DojahCheck } from "@/components/kyc/DojahCheck";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { emptyDriverProfile, maskAccount, readyToGoLive, withProfile } from "@/lib/drivers";
-import { bankNames, listed, relationships } from "@/lib/options";
+import { bankCodes, bankNames, listed, relationships } from "@/lib/options";
 import { cityLabel, naira, titleCase, uid } from "@/lib/format";
 import type { Driver, DriverProfile } from "@/lib/types";
 import { useAdminStore } from "@/store/useAdminStore";
@@ -800,8 +800,53 @@ export function DriversView() {
                 slotProps={{ inputLabel: { shrink: true } }}
               />
               <Section>BANK</Section>
-              <TextField label="Bank" value={liveDraft.bank.bankName} onChange={(event) => patchLiveBank({ bankName: event.target.value })} />
-              <TextField label="Account (last 4)" value={liveDraft.bank.maskedAccount} onChange={(event) => patchLiveBank({ maskedAccount: event.target.value })} />
+              <TextField
+                select
+                label="Bank"
+                value={liveDraft.bank.bankName || ""}
+                onChange={(event) => {
+                  const bankName = event.target.value;
+                  patchLiveBank({
+                    bankName,
+                    bankCode: bankCodes[bankName] || liveDraft.bank.bankCode || "",
+                  });
+                }}
+              >
+                <MenuItem value="">Not set</MenuItem>
+                {listed(liveDraft.bank.bankName || "", bankNames).map((name) => (
+                  <MenuItem key={name} value={name}>
+                    {name}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                label="Bank code"
+                value={liveDraft.bank.bankCode || ""}
+                onChange={(event) => patchLiveBank({ bankCode: event.target.value.replace(/\D/g, "").slice(0, 6) })}
+                helperText="Filled from the bank list. Edit only if the code changed."
+              />
+              <TextField
+                label="Account, last 4 digits"
+                value={liveDraft.bank.maskedAccount}
+                onChange={(event) => patchLiveBank({ maskedAccount: event.target.value })}
+                helperText="Store only the masked tail, for example ******1234."
+              />
+              <TextField
+                label="Account name"
+                value={liveDraft.bank.accountName || ""}
+                onChange={(event) => patchLiveBank({ accountName: event.target.value })}
+              />
+              <TextField
+                select
+                label="Bank check"
+                value={liveDraft.bank.status || "missing"}
+                onChange={(event) => patchLiveBank({ status: event.target.value })}
+              >
+                <MenuItem value="missing">Missing</MenuItem>
+                <MenuItem value="pending">Pending</MenuItem>
+                <MenuItem value="verified">Verified</MenuItem>
+                <MenuItem value="failed">Failed</MenuItem>
+              </TextField>
               <Section>EMERGENCY</Section>
               <TextField label="Name" value={liveDraft.emergency.name} onChange={(event) => patchLiveEmergency({ name: event.target.value })} />
               <TextField label="Relationship" value={liveDraft.emergency.relationship} onChange={(event) => patchLiveEmergency({ relationship: event.target.value })} />
