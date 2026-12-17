@@ -15,7 +15,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { DriverActivity } from "@/components/drivers/DriverActivity";
 import { Confirm, Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { useEdit } from "@/components/access/Gate";
@@ -81,7 +81,13 @@ type AppRow = {
     category: string;
     fuelType: string;
     classId: string;
+    vin: string;
+    regUri: string;
+    photoUri: string;
+    insuranceUri: string;
     insuranceExpiry: string;
+    roadworthyUri: string;
+    roadworthyExpiry: string;
     status: string;
   };
   inspection: { status: string; scheduledAt: number | null; note: string };
@@ -189,6 +195,7 @@ export function DriversView() {
   const [approveId, setApproveId] = useState<string | null>(null);
   const [liveDraft, setLiveDraft] = useState<AppRow | null>(null);
   const [savingLive, setSavingLive] = useState(false);
+  const [liveNin, setLiveNin] = useState("");
 
   const openDriver = useCallback(async (row: AppRow) => {
     setSelected(row);
@@ -299,7 +306,10 @@ export function DriversView() {
           accountStatus: liveDraft.accountStatus,
           applicationStatus: liveDraft.applicationStatus,
           profile: liveDraft.profile,
-          identity: liveDraft.identity,
+          identity: {
+            ...liveDraft.identity,
+            ...(liveNin.trim() ? { nin: liveNin.trim() } : {}),
+          },
           licence: liveDraft.licence,
           vehicle: liveDraft.vehicle,
           inspection: liveDraft.inspection,
@@ -310,6 +320,7 @@ export function DriversView() {
       setRows((current) => current.map((row) => (row.id === next.id ? next : row)));
       setSelected(next);
       setLiveDraft(null);
+      setLiveNin("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save driver.");
     } finally {
@@ -322,6 +333,10 @@ export function DriversView() {
   const patchLiveProfile = (partial: Partial<AppRow["profile"]>) =>
     setLiveDraft((current) =>
       current ? { ...current, profile: { ...current.profile, ...partial } } : current,
+    );
+  const patchLiveIdentity = (partial: Partial<AppRow["identity"]>) =>
+    setLiveDraft((current) =>
+      current ? { ...current, identity: { ...current.identity, ...partial } } : current,
     );
   const patchLiveVehicle = (partial: Partial<AppRow["vehicle"]>) =>
     setLiveDraft((current) =>
@@ -573,7 +588,10 @@ export function DriversView() {
                 <Button
                   variant="outlined"
                   sx={{ mt: 1.5 }}
-                  onClick={() => setLiveDraft(structuredClone(selected))}
+                  onClick={() => {
+                    setLiveDraft(structuredClone(selected));
+                    setLiveNin("");
+                  }}
                   fullWidth
                 >
                   Edit all details
@@ -678,6 +696,26 @@ export function DriversView() {
                 <MenuItem value="approved">Approved</MenuItem>
                 <MenuItem value="rejected">Rejected</MenuItem>
               </TextField>
+              <Section>IDENTITY</Section>
+              <TextField label="NIN on file" value={liveDraft.identity.maskedNin || "Not collected"} disabled />
+              <TextField
+                label="New NIN (11 digits)"
+                value={liveNin}
+                onChange={(event) => setLiveNin(event.target.value.replace(/\D/g, "").slice(0, 11))}
+                helperText={liveNin.length === 11 ? "Will be stored masked as *******" + liveNin.slice(-4) : "Leave blank to keep the current NIN."}
+                inputMode="numeric"
+              />
+              <TextField select label="NIN status" value={liveDraft.identity.status || "missing"} onChange={(event) => patchLiveIdentity({ status: event.target.value })}>
+                <MenuItem value="missing">Missing</MenuItem>
+                <MenuItem value="pending">Pending</MenuItem>
+                <MenuItem value="approved">Approved</MenuItem>
+                <MenuItem value="rejected">Rejected</MenuItem>
+              </TextField>
+              <ImageField
+                label="NIN slip photo"
+                url={liveDraft.identity.slipUrl || ""}
+                onChange={(url) => patchLiveIdentity({ slipUrl: url || null, slipAttached: Boolean(url) })}
+              />
               <Section>PERSONAL</Section>
               <TextField label="First name" value={liveDraft.profile.firstName} onChange={(event) => patchLiveProfile({ firstName: event.target.value })} />
               <TextField label="Middle name" value={liveDraft.profile.middleName} onChange={(event) => patchLiveProfile({ middleName: event.target.value })} />
@@ -732,7 +770,35 @@ export function DriversView() {
                   </MenuItem>
                 ))}
               </TextField>
+              <TextField label="VIN" value={liveDraft.vehicle.vin || ""} onChange={(event) => patchLiveVehicle({ vin: event.target.value.toUpperCase() })} />
               <TextField label="Insurance expiry" type="date" value={liveDraft.vehicle.insuranceExpiry} onChange={(event) => patchLiveVehicle({ insuranceExpiry: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+              <ImageField
+                label="Vehicle registration document"
+                url={liveDraft.vehicle.regUri || ""}
+                onChange={(url) => patchLiveVehicle({ regUri: url })}
+              />
+              <ImageField
+                label="Vehicle photograph"
+                url={liveDraft.vehicle.photoUri || ""}
+                onChange={(url) => patchLiveVehicle({ photoUri: url })}
+              />
+              <ImageField
+                label="Insurance document"
+                url={liveDraft.vehicle.insuranceUri || ""}
+                onChange={(url) => patchLiveVehicle({ insuranceUri: url })}
+              />
+              <ImageField
+                label="Roadworthiness certificate"
+                url={liveDraft.vehicle.roadworthyUri || ""}
+                onChange={(url) => patchLiveVehicle({ roadworthyUri: url })}
+              />
+              <TextField
+                label="Roadworthiness expiry"
+                type="date"
+                value={liveDraft.vehicle.roadworthyExpiry || ""}
+                onChange={(event) => patchLiveVehicle({ roadworthyExpiry: event.target.value })}
+                slotProps={{ inputLabel: { shrink: true } }}
+              />
               <Section>BANK</Section>
               <TextField label="Bank" value={liveDraft.bank.bankName} onChange={(event) => patchLiveBank({ bankName: event.target.value })} />
               <TextField label="Account (last 4)" value={liveDraft.bank.maskedAccount} onChange={(event) => patchLiveBank({ maskedAccount: event.target.value })} />
@@ -1062,6 +1128,78 @@ export function DriversView() {
           setApproveId(null);
         }}
       />
+    </Box>
+  );
+}
+
+function ImageField({
+  label,
+  url,
+  onChange,
+}: {
+  label: string;
+  url: string;
+  onChange: (url: string) => void;
+}) {
+  const [uploading, setUploading] = useState(false);
+  const [note, setNote] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  async function upload(file?: File) {
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      setNote("Keep uploads under 6 MB.");
+      return;
+    }
+    setUploading(true);
+    setNote("");
+    try {
+      const { uploadImageFile } = await import("@/lib/cloudinary");
+      const next = await uploadImageFile(file, "drivers");
+      onChange(next);
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : "Could not upload that image.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <Box sx={{ display: "grid", gap: 0.75 }}>
+      <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{label}</Typography>
+      {url ? (
+        <Box
+          component="img"
+          src={url}
+          alt={label}
+          sx={{ width: "100%", maxHeight: 150, objectFit: "contain", borderRadius: "8px", border: "1px solid", borderColor: "divider", bgcolor: "action.hover" }}
+        />
+      ) : null}
+      <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
+        <Button size="small" variant="outlined" disabled={uploading} onClick={() => inputRef.current?.click()}>
+          {uploading ? "Uploading…" : url ? "Replace" : "Upload"}
+        </Button>
+        {url ? (
+          <Button size="small" color="inherit" onClick={() => onChange("")}>
+            Remove
+          </Button>
+        ) : null}
+        <Box
+          component="input"
+          ref={inputRef}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            void upload(file);
+          }}
+        />
+      </Box>
+      {note ? (
+        <Typography sx={{ fontSize: 12, color: "error.main" }}>{note}</Typography>
+      ) : null}
     </Box>
   );
 }
