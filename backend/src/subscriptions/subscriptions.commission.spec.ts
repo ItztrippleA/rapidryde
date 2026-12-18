@@ -58,8 +58,10 @@ describe('SubscriptionsService commission access', () => {
   it('starts an active 10% pass without a paid period', async () => {
     const { service, store } = harness('none', null);
 
+    // Pay as you go is the default, even before the driver picks anything.
     const before = await service.me('driver-1');
-    expect(before.active).toBe(false);
+    expect(before.active).toBe(true);
+    expect(before.payMode).toBe('commission');
 
     const after = await service.chooseCommission('driver-1');
 

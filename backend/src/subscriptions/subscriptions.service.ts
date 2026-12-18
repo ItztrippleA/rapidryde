@@ -183,9 +183,10 @@ export class SubscriptionsService {
     const paidActive = Boolean(
       record && record.status === 'active' && record.expiresAt > now,
     );
-    // A commission driver is online without a paid period. A live paid plan
-    // wins over a stale preference.
-    const commissionActive = payMode === 'commission' && !paidActive;
+    // Pay as you go is the default. A driver without a live paid plan is on
+    // the commission plan, so there is no "choose a plan" or "plan ended"
+    // block. A live paid plan still wins.
+    const commissionActive = !paidActive;
     const active = paidActive || commissionActive;
     const status: SubscriptionSnapshot['status'] = active
       ? 'active'
