@@ -8,6 +8,24 @@ import Typography from "@mui/material/Typography";
 import { useState } from "react";
 import { adminLogin, api, hasApi } from "@/lib/api";
 
+export type StoredDojahDetails = {
+  found?: boolean;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  gender?: string;
+  birthdate?: string;
+  checkedAt?: number;
+  slipCheck?: {
+    valid?: boolean | null;
+    reason?: string;
+    documentType?: string;
+    documentNumberMasked?: string;
+    error?: string;
+    checkedAt?: number;
+  } | null;
+};
+
 export type StoredDojah = {
   identityStatus?: string | null;
   maskedNin?: string | null;
@@ -17,6 +35,7 @@ export type StoredDojah = {
   matchConfidence?: number | null;
   slipAttached?: boolean;
   consented?: boolean;
+  dojah?: StoredDojahDetails | null;
 };
 
 type DojahResult = {
@@ -32,6 +51,7 @@ type DojahResult = {
   checkedAt: number;
   savedStatus?: string;
   failureReason?: string;
+  dojah?: StoredDojahDetails;
 };
 
 function when(ts: number | null | undefined) {
@@ -121,6 +141,10 @@ export function DojahCheck({
   const name = result
     ? [result.firstName, result.middleName, result.lastName].filter(Boolean).join(" ")
     : "";
+  const savedDojah = stored.dojah;
+  const savedName = savedDojah
+    ? [savedDojah.firstName, savedDojah.middleName, savedDojah.lastName].filter(Boolean).join(" ")
+    : "";
 
   return (
     <>
@@ -139,6 +163,47 @@ export function DojahCheck({
       <Line label="Failure" value={stored.failureReason} />
       <Line label="Verified at" value={when(stored.verifiedAt)} />
 
+      <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.4, color: "text.secondary", mt: 1.5 }}>
+        DOJAH NIN DETAILS
+      </Typography>
+      {savedDojah ? (
+        <>
+          <Line label="Dojah result" value={savedDojah.found ? "Details found" : "No details found"} />
+          <Line label="Name" value={savedName} />
+          <Line label="Date of birth" value={savedDojah.birthdate} />
+          <Line label="Gender" value={savedDojah.gender} />
+          <Line label="Checked at" value={when(savedDojah.checkedAt ?? null)} />
+          <Line
+            label="Slip check"
+            value={
+              savedDojah.slipCheck
+                ? savedDojah.slipCheck.valid === true
+                  ? "Valid"
+                  : savedDojah.slipCheck.valid === false
+                    ? "Invalid"
+                    : "Not checked"
+                : null
+            }
+          />
+          {savedDojah.slipCheck?.documentType ? (
+            <Line label="Slip document type" value={savedDojah.slipCheck.documentType} />
+          ) : null}
+          {savedDojah.slipCheck?.documentNumberMasked ? (
+            <Line label="Slip NIN" value={savedDojah.slipCheck.documentNumberMasked} />
+          ) : null}
+          {savedDojah.slipCheck?.reason ? (
+            <Line label="Slip check reason" value={savedDojah.slipCheck.reason} />
+          ) : null}
+          {savedDojah.slipCheck?.error ? (
+            <Line label="Slip check error" value={savedDojah.slipCheck.error} />
+          ) : null}
+        </>
+      ) : (
+        <Typography sx={{ fontSize: 12, color: "text.secondary", py: 0.6 }}>
+          No Dojah details saved yet. Use "Re-run Dojah check" to fetch the holder details for this user.
+        </Typography>
+      )}
+
       <Box sx={{ display: "grid", gap: 1, mt: 1 }}>
         <Button
           variant="contained"
@@ -148,7 +213,7 @@ export function DojahCheck({
           {rerunLoading ? <CircularProgress size={16} color="inherit" /> : "Re-run Dojah check"}
         </Button>
         <Typography sx={{ fontSize: 12, color: "text.secondary" }}>
-          Uses the NIN the user submitted in the app. No need to read the slip photo.
+          Uses the NIN the user submitted in the app. Fetches the NIN holder details from Dojah and saves them for this user.
         </Typography>
         {rerunError ? (
           <Typography color="error" sx={{ fontSize: 13 }}>

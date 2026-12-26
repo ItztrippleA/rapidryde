@@ -19,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { DriverActivity } from "@/components/drivers/DriverActivity";
 import { Confirm, Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { useEdit } from "@/components/access/Gate";
-import { DojahCheck } from "@/components/kyc/DojahCheck";
+import { DojahCheck, type StoredDojahDetails } from "@/components/kyc/DojahCheck";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { emptyDriverProfile, maskAccount, readyToGoLive, withProfile } from "@/lib/drivers";
 import { bankNames, listed, loadBanks, relationships, type BankOption } from "@/lib/options";
@@ -60,6 +60,7 @@ type AppRow = {
     provider: string | null;
     slipUrl: string | null;
     slipAttached: boolean;
+    dojah?: StoredDojahDetails | null;
     consented: boolean;
     verifiedAt: number | null;
   };
@@ -566,6 +567,7 @@ export function DriversView() {
                   matchConfidence: selected.identity.matchConfidence,
                   slipAttached: selected.identity.slipAttached,
                   consented: selected.identity.consented,
+                  dojah: selected.identity.dojah,
                 }}
               />
 

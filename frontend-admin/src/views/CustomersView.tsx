@@ -14,9 +14,9 @@ import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useEdit, useSession } from "@/components/access/Gate";
-import { DojahCheck } from "@/components/kyc/DojahCheck";
+import { DojahCheck, type StoredDojahDetails } from "@/components/kyc/DojahCheck";
 import { Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { cityLabel, naira, titleCase } from "@/lib/format";
@@ -47,6 +47,7 @@ type CustomerRow = {
   matchConfidence?: number | null;
   slipAttached?: boolean;
   consented?: boolean;
+  dojah?: StoredDojahDetails | null;
   status: string;
   rating: number;
   trips: number;
@@ -441,16 +442,24 @@ export function CustomersView() {
             <DetailLine label="Joined" value={selected.joined} />
 
             <Section>IDENTITY</Section>
-            <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, py: 0.6, borderBottom: "1px solid", borderColor: "divider" }}>
-              <Typography sx={{ fontSize: 13, color: "text.secondary" }}>NIN photo</Typography>
-              {selected.slipUrl ? (
-                <a href={selected.slipUrl} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 600, color: "#1976d2" }}>
-                  Open
-                </a>
-              ) : (
-                <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
-              )}
-            </Box>
+            {edit ? (
+              <ImageField
+                label="NIN slip photo"
+                url={selected.slipUrl || ""}
+                onChange={(url) => void updateCustomer(selected, { slipUrl: url })}
+              />
+            ) : (
+              <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, py: 0.6, borderBottom: "1px solid", borderColor: "divider" }}>
+                <Typography sx={{ fontSize: 13, color: "text.secondary" }}>NIN photo</Typography>
+                {selected.slipUrl ? (
+                  <a href={selected.slipUrl} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 600, color: "#1976d2" }}>
+                    Open
+                  </a>
+                ) : (
+                  <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
+                )}
+              </Box>
+            )}
             <DojahCheck
               userId={selected.id}
               onUpdated={() => void load()}
@@ -463,6 +472,7 @@ export function CustomersView() {
                 matchConfidence: selected.matchConfidence,
                 slipAttached: selected.slipAttached,
                 consented: selected.consented,
+                dojah: selected.dojah,
               }}
             />
 
@@ -665,6 +675,78 @@ export function CustomersView() {
           setRideDetail(null);
         }}
       />
+    </Box>
+  );
+}
+
+function ImageField({
+  label,
+  url,
+  onChange,
+}: {
+  label: string;
+  url: string;
+  onChange: (url: string) => void;
+}) {
+  const [uploading, setUploading] = useState(false);
+  const [note, setNote] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  async function upload(file?: File) {
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      setNote("Keep uploads under 6 MB.");
+      return;
+    }
+    setUploading(true);
+    setNote("");
+    try {
+      const { uploadImageFile } = await import("@/lib/cloudinary");
+      const next = await uploadImageFile(file, "customers");
+      onChange(next);
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : "Could not upload that image.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <Box sx={{ display: "grid", gap: 0.75, mb: 1 }}>
+      <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{label}</Typography>
+      {url ? (
+        <Box
+          component="img"
+          src={url}
+          alt={label}
+          sx={{ width: "100%", maxHeight: 150, objectFit: "contain", borderRadius: "8px", border: "1px solid", borderColor: "divider", bgcolor: "action.hover" }}
+        />
+      ) : null}
+      <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
+        <Button size="small" variant="outlined" disabled={uploading} onClick={() => inputRef.current?.click()}>
+          {uploading ? "Uploading…" : url ? "Replace" : "Upload"}
+        </Button>
+        {url ? (
+          <Button size="small" color="inherit" onClick={() => onChange("")}>
+            Remove
+          </Button>
+        ) : null}
+        <Box
+          component="input"
+          ref={inputRef}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            void upload(file);
+          }}
+        />
+      </Box>
+      {note ? (
+        <Typography sx={{ fontSize: 12, color: "error.main" }}>{note}</Typography>
+      ) : null}
     </Box>
   );
 }
