@@ -6,9 +6,11 @@ import type {
 import type { FareFactors } from '../pricing/fare.types';
 import type { RideSession } from '../rides/ride.types';
 
-/** Masked NIN / KYC state for customers and drivers. Full NIN is never stored. */
+/** Masked NIN / KYC state for customers and drivers. Full NIN is never stored in plain text. */
 export type UserIdentity = {
   maskedNin?: string;
+  /** Encrypted full NIN (AES-256-GCM) for admin Dojah re-checks. Never sent to clients. */
+  ninEnc?: string;
   /** Uploaded NIN slip / NIN photo URL, kept for manual review. */
   slipUrl?: string;
   slipAttached?: boolean;

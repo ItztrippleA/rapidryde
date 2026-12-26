@@ -16,6 +16,7 @@ import type {
 } from '../storage/types';
 import { DojahService, type DojahNinVerifyResult } from './dojah.service';
 import { hashNin } from './nin-hash';
+import { decryptNin, encryptNin } from './nin-crypto';
 
 const VERIFY_MODE_KV = 'kyc_verify_mode';
 export type KycVerifyMode = 'auto' | 'manual';
@@ -171,6 +172,7 @@ export class KycService {
     const now = Date.now();
     const identity: UserIdentity = {
       maskedNin: maskNin(nin),
+      ninEnc: encryptNin(nin, this.ninPepper()),
       slipUrl: input.slipUrl?.trim() || undefined,
       slipAttached: Boolean(input.slipAttached),
       status: approved ? 'approved' : 'rejected',
@@ -232,6 +234,124 @@ export class KycService {
     };
     this.log.log(`[kyc/nin] client response=${JSON.stringify(payload)}`);
     return payload;
+  }
+
+  /**
+   * Admin-only re-run of the Dojah check for a user, using the NIN the user
+   * submitted in the app (stored encrypted). No NIN typing by the desk.
+   */
+  async rerunDojahForUser(userId: string) {
+    const user = await this.store.findUserById(userId);
+    if (!user) throw new NotFoundException('User not found');
+
+    const nin = decryptNin(user.identity?.ninEnc || '', this.ninPepper());
+    if (!/^\d{11}$/.test(nin)) {
+      throw new BadRequestException(
+        'No saved NIN for this user. Ask the user to submit the NIN again in the app.',
+      );
+    }
+
+    let result: DojahNinVerifyResult;
+    try {
+      result = await this.dojah.lookupNin(nin);
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ServiceUnavailableException ||
+        error instanceof BadGatewayException ||
+        error instanceof ConflictException
+      ) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new BadGatewayException(`Dojah lookup failed: ${message}`);
+    }
+
+    const found = Boolean(
+      result.firstName.trim() ||
+        result.lastName.trim() ||
+        result.birthdate.trim(),
+    );
+    const now = Date.now();
+    const failureReason = found
+      ? ''
+      : 'Dojah could not identify your details for this NIN.';
+    const sandboxNin = this.isDevSandboxNin(nin);
+    let ninHash = user.ninHash;
+    if (found && !sandboxNin && !ninHash) {
+      ninHash = hashNin(nin, this.ninPepper());
+      const owner = await this.store.findUserByNinHash(ninHash, userId);
+      if (owner) {
+        throw new ConflictException(
+          'This NIN is already registered on another Rapyd Ryd account.',
+        );
+      }
+    }
+
+    const identity: UserIdentity = {
+      ...(user.identity || {}),
+      maskedNin: maskNin(nin),
+      ninEnc: user.identity?.ninEnc,
+      status: found ? 'approved' : 'rejected',
+      failureReason,
+      consented: true,
+      provider: 'dojah',
+      verifiedAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      await this.store.upsertUser({
+        ...user,
+        identity,
+        ninHash,
+        firstName: user.firstName || result.firstName || user.firstName,
+        lastName: user.lastName || result.lastName || user.lastName,
+        middleName: user.middleName || result.middleName || user.middleName,
+        gender: user.gender || result.gender || user.gender,
+        dob: user.dob || normalizeDob(result.birthdate) || user.dob,
+        updatedAt: now,
+      });
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      if (/users_nin_hash_uidx|nin_hash/i.test(text)) {
+        throw new ConflictException(
+          'This NIN is already registered on another Rapyd Ryd account.',
+        );
+      }
+      throw error;
+    }
+
+    if (user.role === 'driver') {
+      await this.mergeApplicationIdentity(userId, {
+        maskedNin: identity.maskedNin,
+        status: identity.status,
+        failureReason,
+        consented: true,
+        provider: identity.provider,
+        verifiedAt: now,
+        updatedAt: now,
+      });
+    }
+
+    this.log.log(
+      `[kyc/admin-rerun] user=${userId} found=${found} savedStatus=${identity.status}`,
+    );
+
+    return {
+      found,
+      status: found ? 'verified' : 'not_found',
+      masked: maskNin(nin),
+      firstName: result.firstName || undefined,
+      middleName: result.middleName || undefined,
+      lastName: result.lastName || undefined,
+      gender: result.gender || undefined,
+      birthdate: result.birthdate || undefined,
+      provider: 'dojah',
+      checkedAt: now,
+      savedStatus: identity.status,
+      failureReason: failureReason || undefined,
+    };
   }
 
   /** Admin-only live Dojah NIN lookup. The NIN is not stored. */
@@ -356,6 +476,7 @@ export class KycService {
   ) {
     const identity: UserIdentity = {
       maskedNin: maskNin(input.nin),
+      ninEnc: encryptNin(input.nin, this.ninPepper()),
       slipUrl: input.slipUrl?.trim() || undefined,
       slipAttached: input.slipAttached,
       status: 'pending',

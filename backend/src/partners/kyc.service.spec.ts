@@ -89,6 +89,8 @@ describe('KycService Dojah NIN check', () => {
     });
     expect(saved.ninHash).toMatch(/^[a-f0-9]{64}$/);
     expect(saved.firstName).toBe('Ada');
+    expect(saved.identity.ninEnc).toMatch(/^v1:/);
+    expect(JSON.stringify(saved.identity)).not.toContain('12345678901');
   });
 
   it('queues manual review when the Dojah wallet is empty (402)', async () => {
@@ -229,5 +231,41 @@ describe('KycService Dojah NIN check', () => {
       low: false,
       error: 'Dojah rejected the API keys.',
     });
+  });
+
+  it('re-runs Dojah for a user with the saved encrypted NIN', async () => {
+    dojah.lookupNin.mockRejectedValueOnce(
+      new ServiceUnavailableException(
+        'Dojah wallet needs funding before verification can run.',
+      ),
+    );
+    const first = await service.verifyNin('u1', {
+      nin: '12345678901',
+      slipAttached: true,
+    });
+    expect(first.status).toBe('pending');
+    const saved = store.upsertUser.mock.calls[0][0];
+    expect(saved.identity.ninEnc).toMatch(/^v1:/);
+
+    store.findUserById.mockResolvedValue(saved);
+    dojah.lookupNin.mockResolvedValueOnce(holder);
+    const res = await service.rerunDojahForUser('u1');
+    expect(dojah.lookupNin).toHaveBeenLastCalledWith('12345678901');
+    expect(res).toMatchObject({
+      found: true,
+      status: 'verified',
+      savedStatus: 'approved',
+      masked: '*******8901',
+    });
+    const updated = store.upsertUser.mock.calls[1][0];
+    expect(updated.identity.status).toBe('approved');
+    expect(updated.identity.ninEnc).toBe(saved.identity.ninEnc);
+  });
+
+  it('asks for a new NIN submission when no encrypted NIN is on file', async () => {
+    await expect(service.rerunDojahForUser('u1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(dojah.lookupNin).not.toHaveBeenCalled();
   });
 });

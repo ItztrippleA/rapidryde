@@ -49,6 +49,11 @@ class DojahStatusDto {
   nin!: string;
 }
 
+class DojahRerunDto {
+  @IsString()
+  userId!: string;
+}
+
 class KycModeDto {
   @IsString()
   @IsIn(['auto', 'manual'])
@@ -70,7 +75,8 @@ class BvnDto {
 
 /**
  * Partner-facing routes from the mobile contract.
- * NIN runs via Dojah in auto mode (admin toggle); the raw NIN/selfie is never stored.
+ * NIN runs via Dojah in auto mode (admin toggle); the selfie is never stored and the
+ * NIN is kept only hashed/masked plus encrypted for admin re-checks.
  * Bank/BVN still enqueue.
  */
 @Controller()
@@ -106,6 +112,14 @@ export class PartnersController {
   @Post('admin/kyc/dojah-status')
   async dojahStatus(@Body() body: DojahStatusDto) {
     return this.kyc.lookupNinForAdmin(body.nin);
+  }
+
+  /** Admin desk: re-run Dojah using the user's saved (encrypted) NIN. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Post('admin/kyc/dojah-rerun')
+  async dojahRerun(@Body() body: DojahRerunDto) {
+    return this.kyc.rerunDojahForUser(body.userId);
   }
 
   /** Admin desk: read the current automatic / manual NIN verification mode. */
