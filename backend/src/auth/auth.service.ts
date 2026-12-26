@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Injectable,
   Logger,
   OnModuleInit,
@@ -391,6 +392,9 @@ export class AuthService implements OnModuleInit {
   async deleteAccount(userId: string) {
     const user = await this.store.findUserById(userId);
     if (!user) throw new UnauthorizedException('Unknown user');
+    if (user.role === 'admin') {
+      throw new ForbiddenException('Admin accounts cannot be deleted');
+    }
     // Best effort: remove the enrolled face from Dojah before the row is gone.
     // A Dojah problem never blocks the account deletion.
     if (user.identity?.faceId) {

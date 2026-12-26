@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Put,
@@ -13,6 +14,7 @@ import type { JwtPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
+import { AuthService } from '../auth/auth.service';
 import { UsersService } from './users.service';
 
 class AdminCustomerDto {
@@ -70,7 +72,10 @@ class RidePrefsDto {
 
 @Controller()
 export class UsersController {
-  constructor(private readonly users: UsersService) {}
+  constructor(
+    private readonly users: UsersService,
+    private readonly auth: AuthService,
+  ) {}
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
@@ -84,6 +89,13 @@ export class UsersController {
   @Put('admin/customers/:id')
   updateCustomer(@Param('id') id: string, @Body() body: AdminCustomerDto) {
     return this.users.updateCustomer(id, body);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Delete('admin/customers/:id')
+  deleteCustomer(@Param('id') id: string) {
+    return this.auth.deleteAccount(id);
   }
 
   @UseGuards(JwtAuthGuard)

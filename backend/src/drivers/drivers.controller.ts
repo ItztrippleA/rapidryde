@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Post,
@@ -22,6 +23,7 @@ import type { JwtPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
+import { AuthService } from '../auth/auth.service';
 import { DriversService } from './drivers.service';
 
 class PresenceDto {
@@ -185,7 +187,10 @@ class PingDto {
 
 @Controller()
 export class DriversController {
-  constructor(private readonly drivers: DriversService) {}
+  constructor(
+    private readonly drivers: DriversService,
+    private readonly auth: AuthService,
+  ) {}
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('driver')
@@ -284,6 +289,13 @@ export class DriversController {
   ) {
     const decision = body?.decision === 'reject' ? 'reject' : 'approve';
     return this.drivers.decideApplication(id, decision, body?.note);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Delete('admin/drivers/:id')
+  deleteDriver(@Param('id') id: string) {
+    return this.auth.deleteAccount(id);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
