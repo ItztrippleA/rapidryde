@@ -452,6 +452,8 @@ export function CustomersView() {
               )}
             </Box>
             <DojahCheck
+              userId={selected.id}
+              onUpdated={() => void load()}
               stored={{
                 identityStatus: selected.identityStatus,
                 maskedNin: selected.maskedNin,

@@ -30,6 +30,8 @@ type DojahResult = {
   birthdate?: string;
   provider?: string;
   checkedAt: number;
+  savedStatus?: string;
+  failureReason?: string;
 };
 
 function when(ts: number | null | undefined) {
@@ -47,12 +49,47 @@ function Line({ label, value }: { label: string; value?: string | number | null 
   );
 }
 
-/** Stored Dojah identity status plus a live Dojah lookup for the admin desk. */
-export function DojahCheck({ stored }: { stored: StoredDojah }) {
+/** Stored Dojah identity status plus live Dojah re-check / lookup for the admin desk. */
+export function DojahCheck({
+  stored,
+  userId,
+  onUpdated,
+}: {
+  stored: StoredDojah;
+  userId?: string;
+  onUpdated?: () => void;
+}) {
   const [nin, setNin] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<DojahResult | null>(null);
+  const [rerunLoading, setRerunLoading] = useState(false);
+  const [rerunError, setRerunError] = useState("");
+
+  async function rerunCheck() {
+    if (!userId) return;
+    if (!hasApi()) {
+      setRerunError("API URL is not configured.");
+      return;
+    }
+    setRerunLoading(true);
+    setRerunError("");
+    setResult(null);
+    try {
+      const { token } = await adminLogin();
+      const next = await api<DojahResult>("/admin/kyc/dojah-rerun", {
+        method: "POST",
+        token,
+        body: JSON.stringify({ userId }),
+      });
+      setResult(next);
+      onUpdated?.();
+    } catch (err) {
+      setRerunError(err instanceof Error ? err.message : "Could not re-run the Dojah check.");
+    } finally {
+      setRerunLoading(false);
+    }
+  }
 
   async function fetchStatus() {
     if (!/^\d{11}$/.test(nin)) {
@@ -103,6 +140,21 @@ export function DojahCheck({ stored }: { stored: StoredDojah }) {
       <Line label="Verified at" value={when(stored.verifiedAt)} />
 
       <Box sx={{ display: "grid", gap: 1, mt: 1 }}>
+        <Button
+          variant="contained"
+          onClick={() => void rerunCheck()}
+          disabled={rerunLoading || loading || !userId}
+        >
+          {rerunLoading ? <CircularProgress size={16} color="inherit" /> : "Re-run Dojah check"}
+        </Button>
+        <Typography sx={{ fontSize: 12, color: "text.secondary" }}>
+          Uses the NIN the user submitted in the app. No need to read the slip photo.
+        </Typography>
+        {rerunError ? (
+          <Typography color="error" sx={{ fontSize: 13 }}>
+            {rerunError}
+          </Typography>
+        ) : null}
         <TextField
           size="small"
           label="Customer NIN for Dojah lookup"
@@ -132,6 +184,7 @@ export function DojahCheck({ stored }: { stored: StoredDojah }) {
                 <Line label="Gender" value={result.gender} />
               </>
             ) : null}
+            {result.savedStatus ? <Line label="Saved status" value={result.savedStatus} /> : null}
             <Line label="Masked NIN" value={result.masked} />
             <Line label="Checked at" value={when(result.checkedAt)} />
           </Box>

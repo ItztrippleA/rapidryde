@@ -243,6 +243,9 @@ export function DriversView() {
       if (statusFilter !== "all") params.set("status", statusFilter);
       const remote = await api<AppRow[]>(`/admin/drivers/applications?${params}`, { token });
       setRows(remote);
+      setSelected((current) =>
+        current ? remote.find((row) => row.id === current.id) ?? current : current,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load driver applications.");
     } finally {
@@ -552,6 +555,8 @@ export function DriversView() {
                 )}
               </Box>
               <DojahCheck
+                userId={selected.id}
+                onUpdated={() => void load()}
                 stored={{
                   identityStatus: selected.identity.status,
                   maskedNin: selected.identity.maskedNin,

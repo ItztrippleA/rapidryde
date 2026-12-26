@@ -1,5 +1,6 @@
 "use client";
 
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -145,6 +146,12 @@ export function ConfigView() {
               />
             </Box>
           </Box>
+          {kycWallet?.low ? (
+            <Alert severity="error" data-testid="dojah-low-balance-alert" sx={{ mt: 1.5, fontWeight: 600 }}>
+              Low Dojah wallet balance: {money(kycWallet.balance ?? 0)}. The warning level is {money(kycWallet.threshold)}. Top up now. If the wallet runs out, new NIN checks go to manual review
+              {autoOn ? " instead of Dojah auto verify." : "."}
+            </Alert>
+          ) : null}
           <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
             {kycSettings === null
               ? kycError || "Loading verification mode..."
