@@ -78,6 +78,17 @@ describe('DojahService', () => {
     });
   });
 
+  it('uses the live Dojah host for prod_ keys even when env says sandbox', async () => {
+    values.DOJAH_SECRET_KEY = 'prod_abcdef';
+    values.DOJAH_BASE_URL = 'https://sandbox.dojah.io';
+    fetchMock.mockResolvedValueOnce(
+      ok({ entity: { wallet_balance: '49940.00' } }),
+    );
+    await expect(service.walletBalance()).resolves.toBe(49940);
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.dojah.io/api/v1/balance');
+  });
+
   it('sends only documented fields to NIN selfie verify and applies local cutoff', async () => {
     fetchMock.mockResolvedValueOnce(
       ok({

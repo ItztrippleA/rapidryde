@@ -4,6 +4,7 @@ import { MailService } from './mail/mail.service';
 import { PlacesService } from './places/places.service';
 import { JobsService } from './queue/jobs.service';
 import { QUEUED_ACTIONS, SYNC_ACTIONS } from './queue/job.types';
+import { DojahService } from './partners/dojah.service';
 import { KycService } from './partners/kyc.service';
 
 @Controller()
@@ -14,6 +15,7 @@ export class HealthController {
     private readonly places: PlacesService,
     private readonly config: ConfigService,
     private readonly kyc: KycService,
+    private readonly dojah: DojahService,
   ) {}
 
   @Get('health')
@@ -36,13 +38,7 @@ export class HealthController {
       dojah: dojahConfigured,
       kycAutoVerify: kycSettings.autoVerify,
       kycVerifyMode: kycSettings.mode,
-      dojahLive:
-        (this.config.get<string>('DOJAH_BASE_URL') || '')
-          .toLowerCase()
-          .includes('api.dojah.io') ||
-        (this.config.get<string>('DOJAH_SECRET_KEY') || '')
-          .toLowerCase()
-          .startsWith('prod_'),
+      dojahLive: this.dojah.baseUrl().includes('api.dojah.io'),
       formula: 'Fare = B + (D × Rd) + (T × Rt) + E',
     };
   }

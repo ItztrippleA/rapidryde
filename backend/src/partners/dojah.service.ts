@@ -50,6 +50,10 @@ export class DojahService {
   }
 
   baseUrl() {
+    // A prod_ key only works on the live host; sandbox returns 401 for it.
+    if (this.secretKey().toLowerCase().startsWith('prod_')) {
+      return 'https://api.dojah.io';
+    }
     const raw =
       this.config.get<string>('DOJAH_BASE_URL')?.trim() ||
       'https://sandbox.dojah.io';
@@ -343,8 +347,11 @@ export class DojahService {
         );
       }
       if (response.status === 401 || response.status === 403) {
+        const host = this.baseUrl().includes('sandbox.')
+          ? ' The server is calling the Dojah sandbox host; a live key needs https://api.dojah.io.'
+          : '';
         throw new ServiceUnavailableException(
-          'Dojah rejected the API keys. Check DOJAH_APP_ID and DOJAH_SECRET_KEY (no Bearer prefix).',
+          `Dojah rejected the API keys. Check DOJAH_APP_ID and DOJAH_SECRET_KEY (no Bearer prefix).${host}`,
         );
       }
       if (response.status === 429) {
