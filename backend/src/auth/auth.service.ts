@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -10,7 +11,9 @@ import { randomInt } from 'node:crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { v4 as uuidv4 } from 'uuid';
 import { allocatePublicCode } from '../lib/public-code';
+import { DojahService } from '../partners/dojah.service';
 import { JobsService } from '../queue/jobs.service';
+import { CloudinaryService } from '../uploads/cloudinary.service';
 import { PgStore } from '../storage/pg-store';
 import type { StoredUser } from '../storage/types';
 import type { JwtPayload, Role } from './auth.types';
@@ -26,6 +29,7 @@ export type RegisterInput = {
   middleName?: string;
   email?: string;
   referral?: string;
+  photoUrl?: string;
 };
 
 export type ResetInput = {
@@ -37,6 +41,7 @@ export type ResetInput = {
 
 @Injectable()
 export class AuthService implements OnModuleInit {
+  private readonly log = new Logger(AuthService.name);
   private googleClient: OAuth2Client | null = null;
 
   constructor(
@@ -44,6 +49,8 @@ export class AuthService implements OnModuleInit {
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly jobs: JobsService,
+    private readonly dojah: DojahService,
+    private readonly cloudinary: CloudinaryService,
   ) {}
 
   async onModuleInit() {
@@ -215,6 +222,7 @@ export class AuthService implements OnModuleInit {
       lastName: lastName || undefined,
       middleName: middleName || undefined,
       referral: input.referral?.trim() || undefined,
+      photoUrl: input.photoUrl?.trim() || undefined,
       publicCode,
       status: role === 'driver' ? 'pending' : 'active',
       createdAt: Date.now(),
@@ -383,8 +391,57 @@ export class AuthService implements OnModuleInit {
   async deleteAccount(userId: string) {
     const user = await this.store.findUserById(userId);
     if (!user) throw new UnauthorizedException('Unknown user');
+    // Best effort: remove the enrolled face from Dojah before the row is gone.
+    // A Dojah problem never blocks the account deletion.
+    if (user.identity?.faceId) {
+      try {
+        const result = await this.dojah.deleteFaceForSubject(userId);
+        if (result !== 'collection_deleted' && result !== 'none') {
+          this.log.warn(
+            `[auth] account delete user=${userId}: Dojah face not deleted (${result}). Ask Dojah support to remove subject_id=${userId} (face_id=${user.identity.faceId}).`,
+          );
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.log.warn(
+          `[auth] account delete user=${userId}: Dojah face cleanup failed: ${reason}`,
+        );
+      }
+    }
+    // Best effort: delete the NIN slip image from Cloudinary (user + driver app copy).
+    await this.deleteSlipImages(user);
     await this.store.deleteUser(userId);
     return { ok: true };
+  }
+
+  /** Delete every saved NIN slip image for the user from Cloudinary. */
+  private async deleteSlipImages(user: StoredUser) {
+    const app = await this.store
+      .getDriverApplication(user.id)
+      .catch(() => null);
+    const appIdentity = (app?.identity || {}) as Record<string, unknown>;
+    const urls = new Set<string>();
+    const add = (value: unknown) => {
+      if (typeof value === 'string' && value.trim()) urls.add(value.trim());
+    };
+    add(user.identity?.slipUrl);
+    add(appIdentity.slipUrl);
+    add(appIdentity.slipUri);
+    for (const url of urls) {
+      try {
+        const result = await this.cloudinary.deleteImageByUrl(url);
+        if (result === 'failed' || result === 'skipped') {
+          this.log.warn(
+            `[auth] account delete user=${user.id}: Cloudinary slip image not deleted (${result}).`,
+          );
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.log.warn(
+          `[auth] account delete user=${user.id}: Cloudinary slip cleanup failed: ${reason}`,
+        );
+      }
+    }
   }
 
   private async consumeVerification(

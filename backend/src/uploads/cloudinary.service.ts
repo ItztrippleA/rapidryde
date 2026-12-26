@@ -105,6 +105,30 @@ export class CloudinaryService {
     };
   }
 
+  /**
+   * Delete one image from our Cloudinary account by its delivery URL.
+   * Only URLs from our own cloud name are touched; Google or third-party photos
+   * are skipped. Never throws so account deletion can continue.
+   */
+  async deleteImageByUrl(
+    url?: string | null,
+  ): Promise<'deleted' | 'not_found' | 'skipped' | 'failed'> {
+    if (!this.ready) return 'skipped';
+    const publicId = publicIdFromCloudinaryUrl(url, this.cloudName());
+    if (!publicId) return 'skipped';
+    try {
+      const result = await cloudinary.uploader.destroy(publicId, {
+        resource_type: 'image',
+        invalidate: true,
+      });
+      if (result.result === 'ok') return 'deleted';
+      if (result.result === 'not_found') return 'not_found';
+      return 'failed';
+    } catch {
+      return 'failed';
+    }
+  }
+
   private configure() {
     const parsed = this.parseUrl();
     const cloud_name =
@@ -170,4 +194,38 @@ export class CloudinaryService {
       );
     }
   }
+}
+
+/**
+ * Read the Cloudinary public id from a delivery URL.
+ * Example: https://res.cloudinary.com/demo/image/upload/v12/rapyd-ryd/customers/a.jpg
+ * → "rapyd-ryd/customers/a". Returns null for other hosts or other cloud names.
+ */
+export function publicIdFromCloudinaryUrl(
+  url: string | undefined | null,
+  cloudName: string,
+): string | null {
+  const raw = (url || '').trim();
+  if (!raw || !cloudName) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.hostname !== 'res.cloudinary.com') return null;
+  const parts = parsed.pathname.split('/').filter(Boolean);
+  if (parts[0] !== cloudName || parts[1] !== 'image' || parts[2] !== 'upload') {
+    return null;
+  }
+  const rest = parts.slice(3);
+  if (rest.length && /^v\d+$/.test(rest[0])) rest.shift();
+  // Drop a transformation segment (e.g. w_300, c_fill,h_200) when present.
+  if (rest.length > 1 && (rest[0].includes('_') || rest[0].includes(','))) {
+    rest.shift();
+  }
+  if (!rest.length) return null;
+  const last = rest[rest.length - 1];
+  rest[rest.length - 1] = last.replace(/\.[a-z0-9]+$/i, '');
+  return rest.join('/') || null;
 }

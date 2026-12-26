@@ -227,6 +227,7 @@ export class UsersService {
       status?: string;
       identityStatus?: string;
       maskedNin?: string | null;
+      slipUrl?: string | null;
     },
   ) {
     const user = await this.store.findUserById(customerId);
@@ -239,6 +240,11 @@ export class UsersService {
     }
     if (body.maskedNin !== undefined) {
       identity.maskedNin = body.maskedNin || undefined;
+    }
+    if (body.slipUrl !== undefined) {
+      const slipUrl = String(body.slipUrl || '').trim();
+      identity.slipUrl = slipUrl || undefined;
+      identity.slipAttached = Boolean(slipUrl);
     }
     const next = await this.store.upsertUser({
       ...user,
@@ -306,6 +312,7 @@ export class UsersService {
       identityStatus: identity.status || 'missing',
       maskedNin: identity.maskedNin || null,
       slipUrl: identity.slipUrl || null,
+      dojah: identity.dojah || null,
       provider: identity.provider || null,
       verifiedAt: identity.verifiedAt || null,
       failureReason: identity.failureReason || null,

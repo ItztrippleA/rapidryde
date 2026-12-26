@@ -30,6 +30,7 @@ describe('KycService Dojah NIN check', () => {
     searchFace: jest.fn(),
     enrollFace: jest.fn(),
     walletBalance: jest.fn(),
+    analyseDocument: jest.fn(),
   };
   const config = { get: jest.fn((key: string) => configValues[key]) };
   const service = new KycService(
@@ -68,6 +69,13 @@ describe('KycService Dojah NIN check', () => {
     store.getKv.mockResolvedValue(null);
     store.setKv.mockResolvedValue(undefined);
     dojah.configured.mockReturnValue(true);
+    dojah.analyseDocument.mockResolvedValue({
+      valid: true,
+      reason: 'VALID',
+      documentType: 'NIN Slip',
+      extracted: { document_number: '12345678901' },
+      checkedAt: 2,
+    });
   });
 
   it('approves from a Dojah NIN lookup and stores the slip photo', async () => {
@@ -91,6 +99,43 @@ describe('KycService Dojah NIN check', () => {
     expect(saved.firstName).toBe('Ada');
     expect(saved.identity.ninEnc).toMatch(/^v1:/);
     expect(JSON.stringify(saved.identity)).not.toContain('12345678901');
+  });
+
+  it('sends the NIN slip to Dojah document analysis and saves the masked result', async () => {
+    dojah.lookupNin.mockResolvedValue(holder);
+    const res = await service.verifyNin('u1', {
+      nin: '12345678901',
+      slipAttached: true,
+      slipUrl: 'https://cdn.example/nin.jpg',
+    });
+    expect(res.status).toBe('approved');
+    expect(dojah.analyseDocument).toHaveBeenCalledWith({
+      imageUrl: 'https://cdn.example/nin.jpg',
+    });
+    const saved = store.upsertUser.mock.calls[0][0];
+    expect(saved.identity.dojah.slipCheck).toMatchObject({
+      valid: true,
+      reason: 'VALID',
+      documentType: 'NIN Slip',
+      documentNumberMasked: '*******8901',
+    });
+    expect(JSON.stringify(saved.identity)).not.toContain('12345678901');
+  });
+
+  it('keeps the NIN lookup result when slip analysis fails', async () => {
+    dojah.lookupNin.mockResolvedValue(holder);
+    dojah.analyseDocument.mockRejectedValue(
+      new ServiceUnavailableException('Dojah wallet needs funding before verification can run.'),
+    );
+    const res = await service.verifyNin('u1', {
+      nin: '12345678901',
+      slipAttached: true,
+      slipUrl: 'https://cdn.example/nin.jpg',
+    });
+    expect(res.status).toBe('approved');
+    const saved = store.upsertUser.mock.calls[0][0];
+    expect(saved.identity.dojah.slipCheck).toMatchObject({ valid: null });
+    expect(saved.identity.dojah.slipCheck.error).toMatch(/wallet needs funding/i);
   });
 
   it('queues manual review when the Dojah wallet is empty (402)', async () => {

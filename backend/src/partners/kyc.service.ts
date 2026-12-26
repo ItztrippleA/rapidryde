@@ -10,6 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PgStore } from '../storage/pg-store';
 import type {
+  DojahIdentity,
   DriverApplication,
   StoredUser,
   UserIdentity,
@@ -170,11 +171,19 @@ export class KycService {
     }
 
     const now = Date.now();
+    const slipCheck = await this.analyseSlip(
+      input.slipUrl?.trim() || user.identity?.slipUrl,
+    );
+    const dojah: DojahIdentity = {
+      ...dojahIdentity(result, hasDojahDetails, now),
+      ...(slipCheck ? { slipCheck } : {}),
+    };
     const identity: UserIdentity = {
       maskedNin: maskNin(nin),
       ninEnc: encryptNin(nin, this.ninPepper()),
       slipUrl: input.slipUrl?.trim() || undefined,
       slipAttached: Boolean(input.slipAttached),
+      dojah,
       status: approved ? 'approved' : 'rejected',
       failureReason,
       consented: true,
@@ -212,6 +221,7 @@ export class KycService {
         maskedNin: identity.maskedNin,
         slipUrl: identity.slipUrl,
         slipAttached: identity.slipAttached,
+        dojah: identity.dojah,
         status: identity.status,
         failureReason,
         consented: true,
@@ -288,10 +298,16 @@ export class KycService {
       }
     }
 
+    const slipCheck = await this.analyseSlip(user.identity?.slipUrl);
+    const dojah: DojahIdentity = {
+      ...dojahIdentity(result, found, now),
+      ...(slipCheck ? { slipCheck } : {}),
+    };
     const identity: UserIdentity = {
       ...(user.identity || {}),
       maskedNin: maskNin(nin),
       ninEnc: user.identity?.ninEnc,
+      dojah,
       status: found ? 'approved' : 'rejected',
       failureReason,
       consented: true,
@@ -325,6 +341,7 @@ export class KycService {
     if (user.role === 'driver') {
       await this.mergeApplicationIdentity(userId, {
         maskedNin: identity.maskedNin,
+        dojah: identity.dojah,
         status: identity.status,
         failureReason,
         consented: true,
@@ -349,6 +366,7 @@ export class KycService {
       birthdate: result.birthdate || undefined,
       provider: 'dojah',
       checkedAt: now,
+      dojah,
       savedStatus: identity.status,
       failureReason: failureReason || undefined,
     };
@@ -461,6 +479,32 @@ export class KycService {
     await this.store.setKv(VERIFY_MODE_KV, mode);
     this.log.log(`[kyc] verification mode set to ${mode}`);
     return this.settings();
+  }
+
+  /**
+   * Send the uploaded NIN slip to Dojah document analysis. Never throws:
+   * a failure is saved on the result and never blocks or rejects the user.
+   */
+  private async analyseSlip(slipUrl?: string): Promise<DojahIdentity['slipCheck']> {
+    const url = slipUrl?.trim() || '';
+    if (!url || !/^https?:\/\//i.test(url) || !this.dojah.configured()) {
+      return undefined;
+    }
+    try {
+      const result = await this.dojah.analyseDocument({ imageUrl: url });
+      const number = (result.extracted.document_number || '').replace(/\D/g, '');
+      return {
+        valid: result.valid,
+        reason: result.reason || undefined,
+        documentType: result.documentType || undefined,
+        documentNumberMasked: number ? maskNin(number) : undefined,
+        checkedAt: result.checkedAt,
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.log.warn(`[kyc/nin] Dojah slip analysis failed: ${reason}`);
+      return { valid: null, error: reason, checkedAt: Date.now() };
+    }
   }
 
   /** Automated NIN checks run in auto mode when Dojah is configured. */
@@ -589,6 +633,23 @@ export class KycService {
 
 function maskNin(nin: string) {
   return `*******${nin.slice(-4)}`;
+}
+
+/** Trim a Dojah result into the stored admin details. */
+function dojahIdentity(
+  result: DojahNinVerifyResult,
+  found: boolean,
+  checkedAt: number,
+): DojahIdentity {
+  return {
+    found,
+    firstName: result.firstName.trim() || undefined,
+    middleName: result.middleName.trim() || undefined,
+    lastName: result.lastName.trim() || undefined,
+    gender: result.gender.trim() || undefined,
+    birthdate: result.birthdate.trim() || undefined,
+    checkedAt,
+  };
 }
 
 function normalizeDob(value: string) {

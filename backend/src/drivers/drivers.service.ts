@@ -696,6 +696,7 @@ export class DriversService {
         slipAttached: Boolean(
           userIdentity.slipAttached || identity.slipAttached,
         ),
+        dojah: userIdentity.dojah || identity.dojah || null,
         consented: Boolean(userIdentity.consented || identity.consented),
         verifiedAt: userIdentity.verifiedAt || identity.verifiedAt || null,
       },

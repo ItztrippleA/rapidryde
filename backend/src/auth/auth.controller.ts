@@ -72,6 +72,11 @@ class RegisterDto {
   @IsOptional()
   @IsString()
   referral?: string;
+
+  /** Cloudinary URL of the customer profile picture picked at sign-up. */
+  @IsOptional()
+  @IsString()
+  photoUrl?: string;
 }
 
 class RefreshDto {

@@ -6,6 +6,27 @@ import type {
 import type { FareFactors } from '../pricing/fare.types';
 import type { RideSession } from '../rides/ride.types';
 
+/** NIN holder details returned by Dojah, kept for the admin desk. */
+export type DojahIdentity = {
+  found: boolean;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  gender?: string;
+  birthdate?: string;
+  checkedAt?: number;
+  /** Result of Dojah document analysis on the uploaded NIN slip. */
+  slipCheck?: {
+    /** true = VALID, false = INVALID, null = Dojah could not tell. */
+    valid: boolean | null;
+    reason?: string;
+    documentType?: string;
+    documentNumberMasked?: string;
+    error?: string;
+    checkedAt: number;
+  };
+};
+
 /** Masked NIN / KYC state for customers and drivers. Full NIN is never stored in plain text. */
 export type UserIdentity = {
   maskedNin?: string;
@@ -14,6 +35,8 @@ export type UserIdentity = {
   /** Uploaded NIN slip / NIN photo URL, kept for manual review. */
   slipUrl?: string;
   slipAttached?: boolean;
+  /** Last Dojah NIN lookup result, for the admin desk. */
+  dojah?: DojahIdentity;
   status?: 'empty' | 'pending' | 'approved' | 'rejected';
   failureReason?: string;
   consented?: boolean;

@@ -12,7 +12,11 @@ import { DojahService } from './dojah.service';
 
 describe('DojahService', () => {
   const values: Record<string, string> = {};
-  const store = { getKv: jest.fn(), setKv: jest.fn() };
+  const store = {
+    getKv: jest.fn(),
+    setKv: jest.fn(),
+    deleteKv: jest.fn(),
+  };
   const config = { get: jest.fn((key: string) => values[key]) };
   const service = new DojahService(config as never, store as never);
   const fetchMock = jest.fn();
@@ -169,6 +173,95 @@ describe('DojahService', () => {
     );
     const down = await service.lookupNin('12345678901').catch((e) => e);
     expect(down.constructor.name).toBe('BadGatewayException');
+  });
+
+  it('analyses a NIN slip by URL and reads the status and fields', async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        entity: {
+          status: { overall_status: 1, reason: 'VALID' },
+          document_type: { document_name: 'NIN Slip' },
+          text_data: [
+            { field_key: 'document_number', status: 1, value: '12345678901' },
+            { field_key: 'dob', status: 0, value: '' },
+          ],
+        },
+      }),
+    );
+    const res = await service.analyseDocument({
+      imageUrl: 'https://cdn.example/nin.jpg',
+    });
+    expect(res).toMatchObject({
+      valid: true,
+      reason: 'VALID',
+      documentType: 'NIN Slip',
+      extracted: { document_number: '12345678901' },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://sandbox.dojah.io/api/v1/document/analysis');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      input_type: 'url',
+      imagefrontside: 'https://cdn.example/nin.jpg',
+      document_type: 'NIN_SLIP',
+    });
+  });
+
+  it('deletes the face collection when it only holds the deleted user', async () => {
+    store.getKv.mockResolvedValue('col-1');
+    fetchMock
+      .mockResolvedValueOnce(
+        ok({
+          entity: {
+            faces: [{ face_id: 'f1', subject_id: 'u1', quality_band: 'good' }],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        ok({ entity: { collection_id: 'col-1', deleted: true } }),
+      );
+    await expect(service.deleteFaceForSubject('u1')).resolves.toBe(
+      'collection_deleted',
+    );
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe(
+      'https://sandbox.dojah.io/api/v1/face/collection?collection_id=col-1',
+    );
+    expect(init.method).toBe('DELETE');
+    expect(store.deleteKv).toHaveBeenCalledWith('dojah_face_collection_id');
+  });
+
+  it('keeps the collection when it holds another user face', async () => {
+    store.getKv.mockResolvedValue('col-1');
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        entity: {
+          faces: [
+            { face_id: 'f1', subject_id: 'u1' },
+            { face_id: 'f2', subject_id: 'u2' },
+          ],
+        },
+      }),
+    );
+    await expect(service.deleteFaceForSubject('u1')).resolves.toBe(
+      'skipped_shared',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(store.deleteKv).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when the user has no enrolled face', async () => {
+    store.getKv.mockResolvedValue('col-1');
+    fetchMock.mockResolvedValueOnce(ok({ entity: { faces: [] } }));
+    await expect(service.deleteFaceForSubject('u1')).resolves.toBe('none');
+    expect(store.deleteKv).not.toHaveBeenCalled();
+  });
+
+  it('rejects a slip that is not a public URL before calling Dojah', async () => {
+    await expect(
+      service.analyseDocument({ imageUrl: 'file:///nin.jpg' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('rejects NIN values that are not 11 digits before calling Dojah', async () => {

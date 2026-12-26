@@ -30,6 +30,17 @@ export type DojahFaceHit = {
   confidence: number;
 };
 
+/** Result of Dojah document analysis for an uploaded NIN slip. */
+export type DojahDocumentResult = {
+  /** true = VALID, false = INVALID, null = Dojah could not tell. */
+  valid: boolean | null;
+  reason: string;
+  documentType: string;
+  /** Extracted fields keyed by Dojah field_key (only readable ones). */
+  extracted: Record<string, string>;
+  checkedAt: number;
+};
+
 /**
  * Dojah REST client (server-only).
  * Auth: Authorization = secret key (raw, no Bearer) + AppId header.
@@ -175,6 +186,54 @@ export class DojahService {
     };
   }
 
+  /**
+   * Analyse an uploaded NIN slip image by URL.
+   * POST /api/v1/document/analysis with document_type NIN_SLIP.
+   */
+  async analyseDocument(input: {
+    imageUrl: string;
+    documentType?: string;
+  }): Promise<DojahDocumentResult> {
+    this.requireConfigured();
+    const imageUrl = input.imageUrl?.trim() || '';
+    if (!/^https?:\/\//i.test(imageUrl)) {
+      throw new BadRequestException(
+        'The NIN slip must be a public image URL for Dojah to read it.',
+      );
+    }
+
+    const json = await this.request<Record<string, unknown>>(
+      'POST',
+      '/api/v1/document/analysis',
+      {
+        input_type: 'url',
+        imagefrontside: imageUrl,
+        document_type: input.documentType || 'NIN_SLIP',
+      },
+    );
+    const entity = (json.entity || json) as Record<string, unknown>;
+    const status = (entity.status || {}) as Record<string, unknown>;
+    const rawOverall = Number(status.overall_status);
+    const valid = rawOverall === 1 ? true : rawOverall === 0 ? false : null;
+    const docType = (entity.document_type || {}) as Record<string, unknown>;
+    const rows = Array.isArray(entity.text_data) ? entity.text_data : [];
+    const extracted: Record<string, string> = {};
+    for (const row of rows) {
+      const item = (row || {}) as Record<string, unknown>;
+      const key = String(item.field_key || '').trim();
+      const value = String(item.value ?? '').trim();
+      if (!key || !value || Number(item.status) !== 1) continue;
+      extracted[key] = value;
+    }
+    return {
+      valid,
+      reason: String(status.reason || '').trim(),
+      documentType: String(docType.document_name || '').trim(),
+      extracted,
+      checkedAt: Date.now(),
+    };
+  }
+
   /** 1:N search — detect if this face already belongs to another account. */
   async searchFace(selfieImage: string, collectionId: string) {
     this.requireConfigured();
@@ -238,6 +297,87 @@ export class DojahService {
     };
   }
 
+  /** List the faces in a collection. GET /api/v1/face/collection/faces */
+  async listFaces(collectionId: string): Promise<DojahFaceHit[]> {
+    this.requireConfigured();
+    const json = await this.request<Record<string, unknown>>(
+      'GET',
+      `/api/v1/face/collection/faces?collection_id=${encodeURIComponent(collectionId)}`,
+    );
+    const entity = (json.entity || {}) as Record<string, unknown>;
+    const facesRaw = Array.isArray(entity.faces) ? entity.faces : [];
+    return facesRaw.map((row) => {
+      const item = (row || {}) as Record<string, unknown>;
+      return {
+        subjectId: String(item.subject_id || ''),
+        faceId: String(item.face_id || ''),
+        confidence: 0,
+      };
+    });
+  }
+
+  /** Delete a whole collection and its faces. DELETE /api/v1/face/collection */
+  async deleteCollection(collectionId: string): Promise<boolean> {
+    this.requireConfigured();
+    const json = await this.request<Record<string, unknown>>(
+      'DELETE',
+      `/api/v1/face/collection?collection_id=${encodeURIComponent(collectionId)}`,
+    );
+    const entity = (json.entity || {}) as Record<string, unknown>;
+    return entity.deleted === true;
+  }
+
+  /**
+   * Remove one user's enrolled face from Dojah when an account is deleted.
+   *
+   * Dojah has no endpoint to delete a single face. The only delete call is the
+   * whole face collection. So this deletes the collection only when it holds
+   * no other user's face, and clears the stored collection id. A new collection
+   * is made on the next enrollment. When other faces exist, nothing is deleted
+   * and the caller gets "skipped_shared" so ops can ask Dojah support.
+   */
+  async deleteFaceForSubject(
+    subjectId: string,
+  ): Promise<
+    | 'none'
+    | 'collection_deleted'
+    | 'skipped_shared'
+    | 'skipped_pinned'
+    | 'failed'
+  > {
+    if (!this.configured()) return 'none';
+    const pinned = this.config.get<string>('DOJAH_FACE_COLLECTION_ID')?.trim();
+    const collectionId = pinned || (await this.store.getKv(DojahService.COLLECTION_KV));
+    if (!collectionId) return 'none';
+    try {
+      const faces = await this.listFaces(collectionId);
+      if (!faces.some((face) => face.subjectId === subjectId)) return 'none';
+      if (faces.some((face) => face.subjectId !== subjectId)) {
+        this.log.warn(
+          `[Dojah] collection ${collectionId} holds other faces. Cannot delete one face for ${subjectId}. Ask Dojah support to remove it.`,
+        );
+        return 'skipped_shared';
+      }
+      if (pinned) {
+        this.log.warn(
+          `[Dojah] collection ${collectionId} is pinned by DOJAH_FACE_COLLECTION_ID. Remove the env var before deleting it.`,
+        );
+        return 'skipped_pinned';
+      }
+      const deleted = await this.deleteCollection(collectionId);
+      if (!deleted) return 'failed';
+      await this.store.deleteKv(DojahService.COLLECTION_KV);
+      this.log.log(
+        `[Dojah] deleted face collection ${collectionId} after account ${subjectId} was removed.`,
+      );
+      return 'collection_deleted';
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.log.warn(`[Dojah] face cleanup failed for ${subjectId}: ${reason}`);
+      return 'failed';
+    }
+  }
+
   /**
    * Resolve the Rapyd Ryd face collection (env → kv → create once).
    */
@@ -287,7 +427,7 @@ export class DojahService {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     body?: Record<string, unknown>,
   ): Promise<T> {

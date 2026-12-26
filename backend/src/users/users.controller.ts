@@ -30,6 +30,7 @@ class AdminCustomerDto {
   @IsOptional() @IsString() status?: string;
   @IsOptional() @IsString() identityStatus?: string;
   @IsOptional() @IsString() maskedNin?: string;
+  @IsOptional() @IsString() slipUrl?: string;
 }
 
 class ProfileDto {
