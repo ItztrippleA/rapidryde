@@ -1,6 +1,8 @@
 "use client";
 
 import ChatOutlinedIcon from "@mui/icons-material/ChatOutlined";
+import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
+import IconButton from "@mui/material/IconButton";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -17,7 +19,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useEdit, useSession } from "@/components/access/Gate";
 import { DojahCheck, type StoredDojahDetails } from "@/components/kyc/DojahCheck";
-import { Editor, PageHeader, Pill } from "@/components/ui/Chrome";
+import { Confirm, Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { cityLabel, naira, titleCase } from "@/lib/format";
 import { labelOf, RideDetailDialog, type SessionRow, whenOf } from "@/views/RidesView";
@@ -112,6 +114,8 @@ export function CustomersView() {
   const [draft, setDraft] = useState<CustomerRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [removeId, setRemoveId] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const openChat = useCallback(
     async (customer: CustomerRow) => {
@@ -259,6 +263,23 @@ export function CustomersView() {
     }
   }
 
+  async function confirmDeleteCustomer() {
+    if (!removeId) return;
+    setRemoving(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      await api(`/admin/customers/${removeId}`, { method: "DELETE", token });
+      setRows((current) => current.filter((row) => row.id !== removeId));
+      setSelected((current) => (current && current.id === removeId ? null : current));
+      setRemoveId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete customer.");
+    } finally {
+      setRemoving(false);
+    }
+  }
+
   const patchDraft = (partial: Partial<CustomerRow>) =>
     setDraft((current) => (current ? { ...current, ...partial } : current));
 
@@ -397,6 +418,16 @@ export function CustomersView() {
                     <Button size="small" onClick={() => void openCustomer(customer)}>
                       Review
                     </Button>
+                    {edit ? (
+                      <IconButton
+                        aria-label={`Delete ${customer.name}`}
+                        size="small"
+                        color="error"
+                        onClick={() => setRemoveId(customer.id)}
+                      >
+                        <DeleteOutlinedIcon fontSize="small" />
+                      </IconButton>
+                    ) : null}
                   </TableCell>
                 </TableRow>
               ))
@@ -666,6 +697,15 @@ export function CustomersView() {
           </>
         ) : null}
       </Editor>
+
+      <Confirm
+        open={Boolean(removeId)}
+        title="Delete this customer?"
+        body="Their account, rides history link and NIN slip image are removed. This cannot be undone."
+        onClose={() => setRemoveId(null)}
+        onConfirm={() => void confirmDeleteCustomer()}
+        confirmLabel={removing ? "Deleting…" : "Delete"}
+      />
 
       <RideDetailDialog
         ride={rideDetail}

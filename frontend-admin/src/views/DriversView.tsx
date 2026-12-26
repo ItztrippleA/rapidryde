@@ -192,6 +192,7 @@ export function DriversView() {
   const [draft, setDraft] = useState<Driver | null>(null);
   const [creating, setCreating] = useState(false);
   const [removeId, setRemoveId] = useState<string | null>(null);
+  const [removingDriver, setRemovingDriver] = useState(false);
   const [approveId, setApproveId] = useState<string | null>(null);
   const [liveDraft, setLiveDraft] = useState<AppRow | null>(null);
   const [savingLive, setSavingLive] = useState(false);
@@ -348,6 +349,23 @@ export function DriversView() {
     }
   }
 
+  async function confirmDeleteDriver() {
+    if (!removeId) return;
+    setRemovingDriver(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      await api(`/admin/drivers/${removeId}`, { method: "DELETE", token });
+      setRows((current) => current.filter((row) => row.id !== removeId));
+      setSelected((current) => (current && current.id === removeId ? null : current));
+      setRemoveId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete driver.");
+    } finally {
+      setRemovingDriver(false);
+    }
+  }
+
   const patchLive = <K extends keyof AppRow>(key: K, value: AppRow[K]) =>
     setLiveDraft((current) => (current ? { ...current, [key]: value } : current));
   const patchLiveProfile = (partial: Partial<AppRow["profile"]>) =>
@@ -491,6 +509,16 @@ export function DriversView() {
                       <Button size="small" onClick={() => void openDriver(row)}>
                         Review
                       </Button>
+                      {edit ? (
+                        <IconButton
+                          aria-label={`Delete ${row.name}`}
+                          size="small"
+                          color="error"
+                          onClick={() => setRemoveId(row.id)}
+                        >
+                          <DeleteOutlinedIcon fontSize="small" />
+                        </IconButton>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))
@@ -889,6 +917,14 @@ export function DriversView() {
             </>
           ) : null}
         </Editor>
+        <Confirm
+          open={Boolean(removeId)}
+          title="Delete this driver?"
+          body="Their account, application and NIN slip image are removed. This cannot be undone."
+          onClose={() => setRemoveId(null)}
+          onConfirm={() => void confirmDeleteDriver()}
+          confirmLabel={removingDriver ? "Deleting…" : "Delete"}
+        />
         <RideDetailDialog
           ride={rideDetail}
           onClose={() => setRideDetail(null)}
