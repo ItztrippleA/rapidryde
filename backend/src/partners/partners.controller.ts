@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import {
   IsBoolean,
+  IsIn,
   IsNumber,
   IsOptional,
   IsString,
@@ -48,6 +49,12 @@ class DojahStatusDto {
   nin!: string;
 }
 
+class KycModeDto {
+  @IsString()
+  @IsIn(['auto', 'manual'])
+  mode!: 'auto' | 'manual';
+}
+
 class ResolveDto {
   @IsString()
   bankCode!: string;
@@ -63,7 +70,8 @@ class BvnDto {
 
 /**
  * Partner-facing routes from the mobile contract.
- * NIN + face runs live via Dojah (no raw NIN/selfie stored). Bank/BVN still enqueue.
+ * NIN runs via Dojah in auto mode (admin toggle); the raw NIN/selfie is never stored.
+ * Bank/BVN still enqueue.
  */
 @Controller()
 export class PartnersController {
@@ -92,13 +100,37 @@ export class PartnersController {
     });
   }
 
-  /** Admin desk: fetch live Dojah status for a NIN without storing it. Disabled for now. */
-  // @UseGuards(JwtAuthGuard, RolesGuard)
-  // @Roles('admin')
-  // @Post('admin/kyc/dojah-status')
-  // async dojahStatus(@Body() body: DojahStatusDto) {
-  //   return this.kyc.lookupNinForAdmin(body.nin);
-  // }
+  /** Admin desk: fetch live Dojah status for a NIN without storing it. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Post('admin/kyc/dojah-status')
+  async dojahStatus(@Body() body: DojahStatusDto) {
+    return this.kyc.lookupNinForAdmin(body.nin);
+  }
+
+  /** Admin desk: read the current automatic / manual NIN verification mode. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Get('admin/kyc/settings')
+  async kycSettings() {
+    return this.kyc.settings();
+  }
+
+  /** Admin desk: Dojah wallet balance for the verification panel. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Get('admin/kyc/wallet')
+  async kycWallet() {
+    return this.kyc.walletStatus();
+  }
+
+  /** Admin desk: switch NIN verification between Dojah auto and manual review. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Post('admin/kyc/settings')
+  async setKycSettings(@Body() body: KycModeDto) {
+    return this.kyc.setVerifyMode(body.mode);
+  }
 
   /**
    * Driver payout setup: resolve the bank account with Paystack and create or

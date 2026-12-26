@@ -4,6 +4,7 @@ import { MailService } from './mail/mail.service';
 import { PlacesService } from './places/places.service';
 import { JobsService } from './queue/jobs.service';
 import { QUEUED_ACTIONS, SYNC_ACTIONS } from './queue/job.types';
+import { KycService } from './partners/kyc.service';
 
 @Controller()
 export class HealthController {
@@ -12,10 +13,13 @@ export class HealthController {
     private readonly mail: MailService,
     private readonly places: PlacesService,
     private readonly config: ConfigService,
+    private readonly kyc: KycService,
   ) {}
 
   @Get('health')
-  health() {
+  async health() {
+    const kycSettings = await this.kyc.settings();
+    const dojahConfigured = kycSettings.dojahConfigured;
     return {
       ok: true,
       service: 'rapyd-ryd-api',
@@ -29,10 +33,9 @@ export class HealthController {
         this.config.get<string>('GOOGLE_CLIENT_ID_IOS') ||
         this.config.get<string>('GOOGLE_CLIENT_ID_ANDROID'),
       ),
-      dojah: Boolean(
-        this.config.get<string>('DOJAH_APP_ID')?.trim() &&
-          this.config.get<string>('DOJAH_SECRET_KEY')?.trim(),
-      ),
+      dojah: dojahConfigured,
+      kycAutoVerify: kycSettings.autoVerify,
+      kycVerifyMode: kycSettings.mode,
       dojahLive:
         (this.config.get<string>('DOJAH_BASE_URL') || '')
           .toLowerCase()

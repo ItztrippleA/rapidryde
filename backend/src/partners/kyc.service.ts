@@ -1,9 +1,11 @@
 import {
+  BadGatewayException,
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
-  BadRequestException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PgStore } from '../storage/pg-store';
@@ -12,8 +14,11 @@ import type {
   StoredUser,
   UserIdentity,
 } from '../storage/types';
-import { DojahService } from './dojah.service';
+import { DojahService, type DojahNinVerifyResult } from './dojah.service';
 import { hashNin } from './nin-hash';
+
+const VERIFY_MODE_KV = 'kyc_verify_mode';
+export type KycVerifyMode = 'auto' | 'manual';
 
 @Injectable()
 export class KycService {
@@ -29,11 +34,14 @@ export class KycService {
    * NIN check via Dojah lookup with NIN uniqueness:
    * - same NIN cannot verify on two accounts
    *
-   * Face match is hidden for now. If a selfie is sent, the old NIN + face
-   * path still runs. Without a selfie, a successful NIN lookup approves.
+   * Auto-verify runs when the admin toggle is on "auto" (default) and Dojah is
+   * configured. The app sends the NIN + NIN slip photo. If a selfie is sent too,
+   * the NIN + face path runs. Without a selfie, a successful NIN lookup that
+   * returns holder details approves the account.
    *
-   * Manual review is only used when KYC_AUTO_VERIFY=false or Dojah keys are
-   * missing.
+   * Manual review is used when the admin toggle is on "manual", Dojah keys are missing, or
+   * Dojah fails (wallet low, bad keys, rate limit, network error). A Dojah
+   * outage never rejects or blocks the user.
    */
   async verifyNin(
     userId: string,
@@ -53,27 +61,21 @@ export class KycService {
     const user = await this.store.findUserById(userId);
     if (!user) throw new NotFoundException('User not found');
 
-    // Dojah auto-verify is disabled for now. Collect the NIN + uploaded NIN photo
-    // and leave the account pending for admin approval. The Dojah branch below is
-    // commented out and kept for later use.
-    return this.recordForReview(user, {
+    const selfie = input.selfieImage?.trim() || '';
+    const slip = {
       nin,
       slipAttached: Boolean(input.slipAttached),
       slipUrl: input.slipUrl,
-    });
+    };
 
-    /* --- Dojah auto-verify (disabled) ---
-    if (false) {
-
-    const selfie = input.selfieImage?.trim() || '';
+    if (!(await this.autoVerifyEnabled())) {
+      return this.recordForReview(user, slip);
+    }
 
     const ninHash = hashNin(nin, this.ninPepper());
+    // Sandbox test NIN is shared in (dev) — do not lock uniqueness on it.
     const sandboxNin = this.isDevSandboxNin(nin);
-    if (sandboxNin) {
-      this.log.warn(
-        `[kyc/nin] (dev) allowing reusable sandbox NIN *******${nin.slice(-4)}`,
-      );
-    } else {
+    if (!sandboxNin) {
       const ninOwner = await this.store.findUserByNinHash(ninHash, userId);
       if (ninOwner) {
         throw new ConflictException(
@@ -83,30 +85,45 @@ export class KycService {
     }
 
     let collectionId = '';
-    if (selfie) {
-      collectionId = await this.dojah.ensureFaceCollection();
-      const faceHits = await this.dojah.searchFace(selfie, collectionId);
-      const foreignFace = faceHits.find((hit) => hit.subjectId !== userId);
-      if (foreignFace) {
-        throw new ConflictException(
-          'This face is already registered on another Rapyd Ryd account.',
-        );
+    let result: DojahNinVerifyResult;
+    try {
+      if (selfie) {
+        collectionId = await this.dojah.ensureFaceCollection();
+        const faceHits = await this.dojah.searchFace(selfie, collectionId);
+        const foreignFace = faceHits.find((hit) => hit.subjectId !== userId);
+        if (foreignFace) {
+          throw new ConflictException(
+            'This face is already registered on another Rapyd Ryd account.',
+          );
+        }
       }
+
+      this.log.log(
+        `[kyc/nin] user=${userId} mode=${selfie ? 'nin+selfie' : 'nin-lookup-only'} nin=*******${nin.slice(-4)}`,
+      );
+
+      result = selfie
+        ? await this.dojah.verifyNinWithSelfie({
+            nin,
+            selfieImage: selfie,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            threshold: input.threshold,
+          })
+        : await this.dojah.lookupNin(nin);
+    } catch (error) {
+      if (
+        error instanceof ConflictException ||
+        error instanceof BadRequestException
+      ) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      this.log.warn(
+        `[kyc/nin] Dojah check failed for user=${userId}: ${reason}. Queued for manual review.`,
+      );
+      return this.recordForReview(user, slip);
     }
-
-    this.log.log(
-      `[kyc/nin] user=${userId} mode=${selfie ? 'nin+selfie' : 'nin-lookup-only'} nin=*******${nin.slice(-4)}`,
-    );
-
-    const result = selfie
-      ? await this.dojah.verifyNinWithSelfie({
-          nin,
-          selfieImage: selfie,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          threshold: input.threshold,
-        })
-      : await this.dojah.lookupNin(nin);
 
     this.log.log(
       `[kyc/nin] dojah parsed result=${JSON.stringify({
@@ -134,36 +151,27 @@ export class KycService {
         : 'Dojah could not identify your details for this NIN. Check the number and try again.';
 
     let faceId = user.identity?.faceId || '';
-    if (approved) {
-      if (!sandboxNin) {
-        const raced = await this.store.findUserByNinHash(ninHash, userId);
-        if (raced) {
-          throw new ConflictException(
-            'This NIN is already registered on another Rapyd Ryd account.',
-          );
-        }
-      }
-
-      if (selfie && collectionId) {
-        try {
-          const enrolled = await this.dojah.enrollFace({
-            selfieImage: selfie,
-            subjectId: userId,
-            collectionId,
-          });
-          faceId = enrolled.faceId || faceId;
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : 'Face enrollment failed.';
-          throw new BadRequestException(
-            `Identity matched, but we could not lock your face for uniqueness: ${message}`,
-          );
-        }
+    if (approved && selfie && collectionId) {
+      try {
+        const enrolled = await this.dojah.enrollFace({
+          selfieImage: selfie,
+          subjectId: userId,
+          collectionId,
+        });
+        faceId = enrolled.faceId || faceId;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Face enrollment failed.';
+        throw new BadRequestException(
+          `Identity matched, but we could not lock your face for uniqueness: ${message}`,
+        );
       }
     }
 
+    const now = Date.now();
     const identity: UserIdentity = {
       maskedNin: maskNin(nin),
+      slipUrl: input.slipUrl?.trim() || undefined,
       slipAttached: Boolean(input.slipAttached),
       status: approved ? 'approved' : 'rejected',
       failureReason,
@@ -171,22 +179,21 @@ export class KycService {
       matchConfidence: selfie ? result.selfie.confidence : undefined,
       provider: 'dojah',
       faceId: faceId || undefined,
-      verifiedAt: Date.now(),
-      updatedAt: Date.now(),
+      verifiedAt: now,
+      updatedAt: now,
     };
 
     try {
       await this.store.upsertUser({
         ...user,
         identity,
-        // Sandbox NIN is shared in (dev) — do not lock uniqueness on it.
         ninHash: approved && !sandboxNin ? ninHash : user.ninHash,
         firstName: user.firstName || result.firstName || user.firstName,
         lastName: user.lastName || result.lastName || user.lastName,
         middleName: user.middleName || result.middleName || user.middleName,
         gender: user.gender || result.gender || user.gender,
         dob: user.dob || normalizeDob(result.birthdate) || user.dob,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
@@ -201,8 +208,9 @@ export class KycService {
     if (user.role === 'driver') {
       await this.mergeApplicationIdentity(userId, {
         maskedNin: identity.maskedNin,
+        slipUrl: identity.slipUrl,
         slipAttached: identity.slipAttached,
-        status: approved ? 'approved' : 'rejected',
+        status: identity.status,
         failureReason,
         consented: true,
         matchConfidence: selfie ? result.selfie.confidence : undefined,
@@ -224,18 +232,120 @@ export class KycService {
     };
     this.log.log(`[kyc/nin] client response=${JSON.stringify(payload)}`);
     return payload;
+  }
+
+  /** Admin-only live Dojah NIN lookup. The NIN is not stored. */
+  async lookupNinForAdmin(ninRaw: string) {
+    const nin = String(ninRaw || '').replace(/\D/g, '');
+    if (!/^\d{11}$/.test(nin)) {
+      throw new BadRequestException('Enter a valid 11-digit NIN.');
     }
-    */
+
+    let result: DojahNinVerifyResult;
+    try {
+      result = await this.dojah.lookupNin(nin);
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ServiceUnavailableException ||
+        error instanceof BadGatewayException
+      ) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new BadGatewayException(`Dojah lookup failed: ${message}`);
+    }
+
+    const found = Boolean(
+      result.firstName.trim() ||
+        result.lastName.trim() ||
+        result.birthdate.trim(),
+    );
+    return {
+      found,
+      status: found ? 'verified' : 'not_found',
+      masked: maskNin(nin),
+      firstName: result.firstName || undefined,
+      middleName: result.middleName || undefined,
+      lastName: result.lastName || undefined,
+      gender: result.gender || undefined,
+      birthdate: result.birthdate || undefined,
+      provider: 'dojah',
+      checkedAt: Date.now(),
+    };
   }
 
-  /** Admin-only live Dojah NIN lookup. Disabled for now (Dojah reverted). */
-  async lookupNinForAdmin(_ninRaw: string) {
-    throw new BadRequestException('Dojah lookup is disabled.');
+  /** Current mode. The admin toggle wins over the KYC_AUTO_VERIFY default. */
+  async verifyMode(): Promise<KycVerifyMode> {
+    const stored = await this.store.getKv(VERIFY_MODE_KV);
+    if (stored === 'manual' || stored === 'auto') return stored;
+    return this.config.get<string>('KYC_AUTO_VERIFY') === 'false'
+      ? 'manual'
+      : 'auto';
   }
 
-  /** Automated NIN + face checks are on by default when Dojah is configured. */
-  private autoVerifyEnabled() {
-    if (this.config.get<string>('KYC_AUTO_VERIFY') === 'false') return false;
+  async settings() {
+    const mode = await this.verifyMode();
+    const dojahConfigured = this.dojah.configured();
+    return {
+      mode,
+      autoVerify: mode === 'auto' && dojahConfigured,
+      dojahConfigured,
+    };
+  }
+
+  /** Admin desk: Dojah wallet balance so low funds are seen before a 402. */
+  async walletStatus() {
+    const threshold = this.lowBalanceThreshold();
+    if (!this.dojah.configured()) {
+      return { configured: false, balance: null, low: false, threshold };
+    }
+    try {
+      const balance = await this.dojah.walletBalance();
+      return {
+        configured: true,
+        balance,
+        low: balance < threshold,
+        threshold,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.warn(`[kyc] could not read Dojah wallet balance: ${message}`);
+      return {
+        configured: true,
+        balance: null,
+        low: false,
+        threshold,
+        error: message,
+      };
+    }
+  }
+
+  private lowBalanceThreshold() {
+    const raw = Number(this.config.get<string>('DOJAH_LOW_BALANCE_THRESHOLD'));
+    return Number.isFinite(raw) && raw >= 0 ? raw : 500;
+  }
+
+  /** Admin switch: "auto" uses Dojah, "manual" sends new NINs to review. */
+  async setVerifyMode(raw: string) {
+    const mode: KycVerifyMode | null =
+      raw === 'manual' ? 'manual' : raw === 'auto' ? 'auto' : null;
+    if (!mode) {
+      throw new BadRequestException('Mode must be "auto" or "manual".');
+    }
+    if (mode === 'auto' && !this.dojah.configured()) {
+      throw new BadRequestException(
+        'Dojah keys are not configured on the server.',
+      );
+    }
+    await this.store.setKv(VERIFY_MODE_KV, mode);
+    this.log.log(`[kyc] verification mode set to ${mode}`);
+    return this.settings();
+  }
+
+  /** Automated NIN checks run in auto mode when Dojah is configured. */
+  private async autoVerifyEnabled() {
+    if ((await this.verifyMode()) === 'manual') return false;
     return this.dojah.configured();
   }
 
@@ -255,11 +365,34 @@ export class KycService {
       updatedAt: Date.now(),
     };
 
-    const saved = await this.store.upsertUser({
-      ...user,
-      identity,
-      updatedAt: Date.now(),
-    });
+    const ninHash = hashNin(input.nin, this.ninPepper());
+    const sandboxNin = this.isDevSandboxNin(input.nin);
+    if (!sandboxNin) {
+      const owner = await this.store.findUserByNinHash(ninHash, user.id);
+      if (owner) {
+        throw new ConflictException(
+          'This NIN is already registered on another Rapyd Ryd account.',
+        );
+      }
+    }
+
+    let saved: StoredUser;
+    try {
+      saved = await this.store.upsertUser({
+        ...user,
+        identity,
+        ninHash: sandboxNin ? user.ninHash : ninHash,
+        updatedAt: Date.now(),
+      });
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      if (/users_nin_hash_uidx|nin_hash/i.test(text)) {
+        throw new ConflictException(
+          'This NIN is already registered on another Rapyd Ryd account.',
+        );
+      }
+      throw error;
+    }
 
     this.log.log(
       `[kyc/nin] user=${saved.id} queued for manual review nin=*******${input.nin.slice(-4)} slip=${input.slipAttached}`,

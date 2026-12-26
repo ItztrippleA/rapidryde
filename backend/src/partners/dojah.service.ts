@@ -56,6 +56,21 @@ export class DojahService {
     return raw.replace(/\/$/, '');
   }
 
+  /** Dojah wallet balance in NGN. GET /api/v1/balance */
+  async walletBalance(): Promise<number> {
+    this.requireConfigured();
+    const json = await this.request<Record<string, unknown>>(
+      'GET',
+      '/api/v1/balance',
+    );
+    const entity = (json.entity || json) as Record<string, unknown>;
+    const balance = Number(entity.wallet_balance);
+    if (!Number.isFinite(balance)) {
+      throw new BadGatewayException('Dojah did not return a wallet balance.');
+    }
+    return balance;
+  }
+
   /**
    * Basic NIN lookup (no selfie). Returns the holder details from Dojah.
    * GET /api/v1/kyc/nin?nin=
@@ -108,15 +123,19 @@ export class DojahService {
       throw new BadRequestException('Selfie image is missing or too small.');
     }
 
-    const threshold =
+    const rawThreshold =
       typeof input.threshold === 'number'
-        ? Math.min(100, Math.max(50, Math.round(input.threshold)))
+        ? input.threshold
         : Number(this.config.get<string>('DOJAH_FACE_THRESHOLD') || 90);
+    const threshold = Number.isFinite(rawThreshold)
+      ? Math.min(100, Math.max(50, Math.round(rawThreshold)))
+      : 90;
 
+    // Dojah /kyc/nin/verify accepts nin, selfie_image and optional names only.
+    // The cutoff is applied locally to the returned confidence_value (0–100).
     const body: Record<string, unknown> = {
       nin,
       selfie_image: selfie,
-      threshold,
     };
     if (input.firstName?.trim()) body.first_name = input.firstName.trim();
     if (input.lastName?.trim()) body.last_name = input.lastName.trim();
@@ -131,12 +150,14 @@ export class DojahService {
     const selfieBlock = (entity.selfie_verification ||
       entity.selfie ||
       {}) as Record<string, unknown>;
-    const confidence = Number(
+    const rawConfidence = Number(
       selfieBlock.confidence_value ?? selfieBlock.confidence ?? 0,
     );
-    const match =
+    const confidence = Number.isFinite(rawConfidence) ? rawConfidence : 0;
+    const dojahMatch =
       selfieBlock.match === true ||
       String(selfieBlock.match).toLowerCase() === 'true';
+    const match = dojahMatch && confidence >= threshold;
 
     return {
       maskedNin: String(entity.nin || `*******${nin.slice(-4)}`),
@@ -154,9 +175,15 @@ export class DojahService {
   async searchFace(selfieImage: string, collectionId: string) {
     this.requireConfigured();
     const selfie = stripDataUrl(selfieImage);
-    const threshold = Number(
+    // Dojah expects a 0–1 similarity cutoff; accept a 0–100 value too.
+    const rawThreshold = Number(
       this.config.get<string>('DOJAH_FACE_SEARCH_THRESHOLD') || 0.75,
     );
+    const threshold = Number.isFinite(rawThreshold)
+      ? rawThreshold > 1
+        ? Math.min(1, rawThreshold / 100)
+        : Math.max(0, rawThreshold)
+      : 0.75;
 
     const json = await this.request<Record<string, unknown>>(
       'POST',
@@ -266,6 +293,8 @@ export class DojahService {
     );
 
     let response: Response;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
     try {
       response = await fetch(url, {
         method,
@@ -275,10 +304,19 @@ export class DojahService {
           'Content-Type': 'application/json',
         },
         body: body ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
       });
     } catch (error) {
-      this.log.error(`Dojah network error ${method} ${path}`, error as Error);
-      throw new BadGatewayException('Could not reach Dojah.');
+      const timedOut = (error as Error)?.name === 'AbortError';
+      this.log.error(
+        `Dojah ${timedOut ? 'timeout' : 'network error'} ${method} ${path}`,
+        error as Error,
+      );
+      throw new BadGatewayException(
+        timedOut ? 'Dojah did not answer in time.' : 'Could not reach Dojah.',
+      );
+    } finally {
+      clearTimeout(timer);
     }
 
     const text = await response.text();
@@ -295,7 +333,9 @@ export class DojahService {
 
     if (!response.ok) {
       const message = dojahErrorMessage(response.status, json);
-      this.log.warn(`Dojah ${response.status} ${path}: ${message}`);
+      this.log.warn(
+        `Dojah ${response.status} ${method} ${redactUrl(url)}: ${message}`,
+      );
       if (response.status === 400) throw new BadRequestException(message);
       if (response.status === 402) {
         throw new ServiceUnavailableException(
@@ -307,6 +347,11 @@ export class DojahService {
           'Dojah rejected the API keys. Check DOJAH_APP_ID and DOJAH_SECRET_KEY (no Bearer prefix).',
         );
       }
+      if (response.status === 429) {
+        throw new BadGatewayException(
+          'Dojah rate limit reached. Try again in a moment.',
+        );
+      }
       throw new BadGatewayException(message);
     }
 
@@ -314,9 +359,9 @@ export class DojahService {
   }
 }
 
-/** Mask full NIN in query strings for logs. */
+/** Mask all but the last 4 digits of a NIN in query strings for logs. */
 function redactUrl(url: string) {
-  return url.replace(/([?&]nin=)\d{5}(\d{4,})/gi, '$1*****$2');
+  return url.replace(/([?&]nin=)\d*(\d{4})(?!\d)/gi, '$1*******$2');
 }
 
 /** Truncate base64 blobs so logs stay readable. */
@@ -331,9 +376,17 @@ function sanitizeForLog(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     if (
-      /selfie|image|photo|face/i.test(key) &&
+      /selfie|image|photo|face|signature/i.test(key) &&
       typeof item === 'string' &&
       item.length > 80
+    ) {
+      out[key] = `[base64 ${item.length} chars]`;
+      continue;
+    }
+    if (
+      typeof item === 'string' &&
+      item.length > 200 &&
+      looksBase64(item)
     ) {
       out[key] = `[base64 ${item.length} chars]`;
       continue;
