@@ -16,8 +16,7 @@ import Typography from "@mui/material/Typography";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useEdit, useSession } from "@/components/access/Gate";
-// Dojah reverted for now; manual review only.
-// import { DojahCheck } from "@/components/kyc/DojahCheck";
+import { DojahCheck } from "@/components/kyc/DojahCheck";
 import { Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { cityLabel, naira, titleCase } from "@/lib/format";
@@ -452,6 +451,18 @@ export function CustomersView() {
                 <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
               )}
             </Box>
+            <DojahCheck
+              stored={{
+                identityStatus: selected.identityStatus,
+                maskedNin: selected.maskedNin,
+                provider: selected.provider,
+                verifiedAt: selected.verifiedAt,
+                failureReason: selected.failureReason,
+                matchConfidence: selected.matchConfidence,
+                slipAttached: selected.slipAttached,
+                consented: selected.consented,
+              }}
+            />
 
             {edit && selected.identityStatus !== "approved" ? (
               <Box sx={{ display: "flex", gap: 1, mt: 1.5 }}>

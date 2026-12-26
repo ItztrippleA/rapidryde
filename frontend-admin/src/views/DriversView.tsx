@@ -19,8 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { DriverActivity } from "@/components/drivers/DriverActivity";
 import { Confirm, Editor, PageHeader, Pill } from "@/components/ui/Chrome";
 import { useEdit } from "@/components/access/Gate";
-// Dojah reverted for now; manual review only.
-// import { DojahCheck } from "@/components/kyc/DojahCheck";
+import { DojahCheck } from "@/components/kyc/DojahCheck";
 import { adminLogin, api, hasApi } from "@/lib/api";
 import { emptyDriverProfile, maskAccount, readyToGoLive, withProfile } from "@/lib/drivers";
 import { bankNames, listed, loadBanks, relationships, type BankOption } from "@/lib/options";
@@ -552,6 +551,18 @@ export function DriversView() {
                   <Typography sx={{ fontSize: 13, fontWeight: 600 }}>—</Typography>
                 )}
               </Box>
+              <DojahCheck
+                stored={{
+                  identityStatus: selected.identity.status,
+                  maskedNin: selected.identity.maskedNin,
+                  provider: selected.identity.provider,
+                  verifiedAt: selected.identity.verifiedAt,
+                  failureReason: selected.identity.failureReason,
+                  matchConfidence: selected.identity.matchConfidence,
+                  slipAttached: selected.identity.slipAttached,
+                  consented: selected.identity.consented,
+                }}
+              />
 
               <Section>LICENCE</Section>
               <DetailLine label="Status" value={selected.licence.status} />
