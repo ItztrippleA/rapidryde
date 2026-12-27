@@ -70,7 +70,7 @@ export class KycService {
       slipUrl: input.slipUrl,
     };
 
-    if (!(await this.autoVerifyEnabled())) {
+    if (!(await this.autoVerifyEnabled()) || user.identity?.needsAdminReview) {
       return this.recordForReview(user, slip);
     }
 

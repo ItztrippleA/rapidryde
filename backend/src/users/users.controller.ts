@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Post,
   Put,
   Query,
   Req,
@@ -96,6 +97,13 @@ export class UsersController {
   @Delete('admin/customers/:id')
   deleteCustomer(@Param('id') id: string) {
     return this.auth.deleteAccount(id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Post('admin/customers/:id/unapprove')
+  unapproveCustomer(@Param('id') id: string) {
+    return this.users.unapproveCustomer(id);
   }
 
   @UseGuards(JwtAuthGuard)

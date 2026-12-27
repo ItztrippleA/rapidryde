@@ -300,6 +300,13 @@ export class DriversController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
+  @Post('admin/drivers/:id/unapprove')
+  unapproveDriver(@Param('id') id: string) {
+    return this.drivers.unapproveDriver(id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
   @Put('admin/drivers/:id')
   updateDriver(
     @Param('id') id: string,

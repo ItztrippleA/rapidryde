@@ -273,6 +273,26 @@ export class UsersService {
     return this.summarizeCustomer(next);
   }
 
+  /** Desk unapprove: clear the NIN state so the next sign-in collects it again. */
+  async unapproveCustomer(customerId: string) {
+    const user = await this.store.findUserById(customerId);
+    if (!user || user.role !== 'customer') {
+      throw new NotFoundException('Customer not found');
+    }
+    const now = Date.now();
+    const identity: UserIdentity = {
+      status: 'empty',
+      needsAdminReview: true,
+      updatedAt: now,
+    };
+    const next = await this.store.upsertUser({
+      ...user,
+      identity,
+      updatedAt: now,
+    });
+    return this.summarizeCustomer(next);
+  }
+
   private summarizeCustomer(user: StoredUser) {
     const identity = user.identity || {};
     const ninRaw = String(

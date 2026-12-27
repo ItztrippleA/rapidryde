@@ -38,6 +38,8 @@ export type UserIdentity = {
   /** Last Dojah NIN lookup result, for the admin desk. */
   dojah?: DojahIdentity;
   status?: 'empty' | 'pending' | 'approved' | 'rejected';
+  /** Admin unapproved this account. The next NIN submission goes to manual review. */
+  needsAdminReview?: boolean;
   failureReason?: string;
   consented?: boolean;
   /** Dojah selfie match score 0–100 when provider is dojah. */

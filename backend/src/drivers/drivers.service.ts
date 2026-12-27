@@ -918,6 +918,46 @@ export class DriversService {
     return this.summarizeApplication(next, savedUser);
   }
 
+  /** Desk unapprove: send the application back to review and clear the NIN state. */
+  async unapproveDriver(driverId: string) {
+    const user = await this.requireDriver(driverId);
+    const current =
+      (await this.store.getDriverApplication(driverId)) ||
+      ({
+        userId: driverId,
+        profile: {},
+        identity: {},
+        licence: {},
+        vehicle: {},
+        inspection: {},
+        bank: {},
+        emergency: {},
+        status: 'draft',
+        submittedAt: null,
+        updatedAt: Date.now(),
+      } satisfies DriverApplication);
+    const now = Date.now();
+    const next: DriverApplication = {
+      ...current,
+      status: 'under_review',
+      identity: { status: 'empty' },
+      updatedAt: now,
+    };
+    await this.store.upsertDriverApplication(next);
+    const identity: UserIdentity = {
+      status: 'empty',
+      needsAdminReview: true,
+      updatedAt: now,
+    };
+    const savedUser = await this.store.upsertUser({
+      ...user,
+      status: 'under_review',
+      identity,
+      updatedAt: now,
+    });
+    return this.summarizeApplication(next, savedUser);
+  }
+
   async decideApplication(
     driverId: string,
     decision: 'approve' | 'reject',
