@@ -193,6 +193,8 @@ export function DriversView() {
   const [creating, setCreating] = useState(false);
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [removingDriver, setRemovingDriver] = useState(false);
+  const [unapproveId, setUnapproveId] = useState<string | null>(null);
+  const [unapproving, setUnapproving] = useState(false);
   const [approveId, setApproveId] = useState<string | null>(null);
   const [liveDraft, setLiveDraft] = useState<AppRow | null>(null);
   const [savingLive, setSavingLive] = useState(false);
@@ -363,6 +365,26 @@ export function DriversView() {
       setError(err instanceof Error ? err.message : "Could not delete driver.");
     } finally {
       setRemovingDriver(false);
+    }
+  }
+
+  async function confirmUnapproveDriver() {
+    if (!unapproveId || !edit) return;
+    setUnapproving(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      const next = await api<AppRow>(`/admin/drivers/${unapproveId}/unapprove`, {
+        method: "POST",
+        token,
+      });
+      setRows((current) => current.map((row) => (row.id === next.id ? next : row)));
+      setSelected(next);
+      setUnapproveId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not unapprove driver.");
+    } finally {
+      setUnapproving(false);
     }
   }
 
@@ -718,6 +740,19 @@ export function DriversView() {
                   </Button>
                 </Box>
               ) : null}
+
+              {edit && selected.applicationStatus === "approved" ? (
+                <Button
+                  variant="outlined"
+                  color="error"
+                  disabled={unapproving}
+                  onClick={() => setUnapproveId(selected.id)}
+                  sx={{ mt: 2 }}
+                  fullWidth
+                >
+                  Unapprove
+                </Button>
+              ) : null}
             </>
           ) : null}
         </Editor>
@@ -924,6 +959,15 @@ export function DriversView() {
           onClose={() => setRemoveId(null)}
           onConfirm={() => void confirmDeleteDriver()}
           confirmLabel={removingDriver ? "Deleting…" : "Delete"}
+        />
+
+        <Confirm
+          open={Boolean(unapproveId)}
+          title="Unapprove this driver?"
+          body="Their approval is removed and their NIN verification is reset. On the next sign-in they must add their NIN and NIN slip again. The application goes back to the desk for review."
+          onClose={() => setUnapproveId(null)}
+          onConfirm={() => void confirmUnapproveDriver()}
+          confirmLabel={unapproving ? "Unapproving…" : "Unapprove"}
         />
         <RideDetailDialog
           ride={rideDetail}

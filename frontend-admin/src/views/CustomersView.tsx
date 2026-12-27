@@ -116,6 +116,8 @@ export function CustomersView() {
   const [updating, setUpdating] = useState(false);
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [unapproveId, setUnapproveId] = useState<string | null>(null);
+  const [unapproving, setUnapproving] = useState(false);
 
   const openChat = useCallback(
     async (customer: CustomerRow) => {
@@ -277,6 +279,25 @@ export function CustomersView() {
       setError(err instanceof Error ? err.message : "Could not delete customer.");
     } finally {
       setRemoving(false);
+    }
+  }
+
+  async function confirmUnapproveCustomer() {
+    if (!unapproveId || !edit) return;
+    setUnapproving(true);
+    setError("");
+    try {
+      const { token } = await adminLogin();
+      const next = await api<CustomerRow>(`/admin/customers/${unapproveId}/unapprove`, {
+        method: "POST",
+        token,
+      });
+      replaceRow(next);
+      setUnapproveId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not unapprove customer.");
+    } finally {
+      setUnapproving(false);
     }
   }
 
@@ -529,6 +550,19 @@ export function CustomersView() {
               </Box>
             ) : null}
 
+            {edit && selected.identityStatus === "approved" ? (
+              <Button
+                variant="outlined"
+                color="error"
+                disabled={unapproving}
+                onClick={() => setUnapproveId(selected.id)}
+                sx={{ mt: 1.5 }}
+                fullWidth
+              >
+                Unapprove
+              </Button>
+            ) : null}
+
             <Section>ACCOUNT</Section>
             <DetailLine label="Status" value={titleCase(selected.status)} />
             <DetailLine label="Rating" value={selected.rating} />
@@ -705,6 +739,15 @@ export function CustomersView() {
         onClose={() => setRemoveId(null)}
         onConfirm={() => void confirmDeleteCustomer()}
         confirmLabel={removing ? "Deleting…" : "Delete"}
+      />
+
+      <Confirm
+        open={Boolean(unapproveId)}
+        title="Unapprove this customer?"
+        body="Their NIN verification is reset. On the next sign-in they must add their NIN and NIN slip again. The new details go to the desk for manual review."
+        onClose={() => setUnapproveId(null)}
+        onConfirm={() => void confirmUnapproveCustomer()}
+        confirmLabel={unapproving ? "Unapproving…" : "Unapprove"}
       />
 
       <RideDetailDialog
