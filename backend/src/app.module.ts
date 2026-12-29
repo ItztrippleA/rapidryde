@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { AdminStaffModule } from './admin-staff/admin-staff.module';
 import { AuthModule } from './auth/auth.module';
 import { DriversModule } from './drivers/drivers.module';
+import { DownloadsModule } from './downloads/downloads.module';
 import { MailModule } from './mail/mail.module';
 import { PartnersModule } from './partners/partners.module';
 import { PlacesModule } from './places/places.module';
@@ -40,6 +41,7 @@ import { HealthController } from './health.controller';
     PlacesModule,
     RoutingModule,
     WaitlistModule,
+    DownloadsModule,
     SupportModule,
     PresenceModule,
     UploadsModule,

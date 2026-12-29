@@ -265,6 +265,14 @@ CREATE INDEX IF NOT EXISTS waitlist_role_idx ON waitlist_entries (role);
 CREATE INDEX IF NOT EXISTS waitlist_status_idx ON waitlist_entries (status);
 CREATE UNIQUE INDEX IF NOT EXISTS waitlist_phone_role_uidx ON waitlist_entries (phone, role);
 
+CREATE TABLE IF NOT EXISTS app_downloads (
+  id TEXT PRIMARY KEY,
+  app TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'android',
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_downloads_app_idx ON app_downloads (app, platform);
+
 CREATE TABLE IF NOT EXISTS pricing (
   id TEXT PRIMARY KEY DEFAULT 'default',
   factors JSONB NOT NULL,
@@ -2224,6 +2232,38 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       LIMIT $${params.length}`;
     const { rows } = await this.pool.query(sql, params);
     return rows.map((row) => this.mapWaitlist(row));
+  }
+
+  async recordAppDownload(row: {
+    id: string;
+    app: 'driver' | 'rider';
+    platform: 'android' | 'ios';
+    createdAt: number;
+  }) {
+    await this.pool.query(
+      `INSERT INTO app_downloads (id, app, platform, created_at) VALUES ($1,$2,$3,$4)`,
+      [row.id, row.app, row.platform, row.createdAt],
+    );
+  }
+
+  async countAppDownloads() {
+    const { rows } = await this.pool.query(
+      `SELECT app, platform, COUNT(*)::int AS total FROM app_downloads GROUP BY app, platform`,
+    );
+    const blank = () => ({ total: 0, android: 0, ios: 0 });
+    const result: Record<'driver' | 'rider', { total: number; android: number; ios: number }> = {
+      driver: blank(),
+      rider: blank(),
+    };
+    for (const row of rows) {
+      const app = row.app as 'driver' | 'rider';
+      if (!result[app]) continue;
+      const count = Number(row.total) || 0;
+      result[app].total += count;
+      if (row.platform === 'ios') result[app].ios += count;
+      else result[app].android += count;
+    }
+    return result;
   }
 
   async updateWaitlistStatus(id: string, status: string) {
