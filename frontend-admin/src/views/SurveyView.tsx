@@ -36,6 +36,9 @@ type WaitlistEntry = {
   createdAt: number;
 };
 
+type DownloadCount = { total: number; android: number; ios: number };
+type DownloadCounts = { driver: DownloadCount; rider: DownloadCount };
+
 const statuses: Array<WaitlistStatus | "all"> = ["all", "new", "contacted", "invited", "archived"];
 const roles: Array<WaitlistRole | "all"> = ["all", "rider", "driver"];
 
@@ -59,6 +62,7 @@ export function SurveyView() {
   const [status, setStatus] = useState<WaitlistStatus | "all">("all");
   const [query, setQuery] = useState("");
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [downloads, setDownloads] = useState<DownloadCounts | null>(null);
 
   const load = useCallback(async () => {
     if (!hasApi()) {
@@ -73,8 +77,12 @@ export function SurveyView() {
       const params = new URLSearchParams({ limit: "300" });
       if (role !== "all") params.set("role", role);
       if (status !== "all") params.set("status", status);
-      const remote = await api<WaitlistEntry[]>(`/admin/waitlist?${params}`, { token });
+      const [remote, downloadCounts] = await Promise.all([
+        api<WaitlistEntry[]>(`/admin/waitlist?${params}`, { token }),
+        api<DownloadCounts>("/admin/downloads", { token }).catch(() => null),
+      ]);
       setRows(remote);
+      setDownloads(downloadCounts);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load waitlist.");
     } finally {
@@ -154,6 +162,30 @@ export function SurveyView() {
             </Typography>
           </Box>
         ))}
+      </Box>
+
+      <Box sx={{ mb: 2 }}>
+        <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "text.secondary", mb: 1 }}>
+          App downloads from the landing page
+        </Typography>
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(2, 1fr)" }, gap: 1.5 }}>
+          {([
+            ["Driver app", downloads?.driver],
+            ["Customer app", downloads?.rider],
+          ] as Array<[string, DownloadCount | undefined]>).map(([label, count]) => (
+            <Box key={label} data-testid={`downloads-${label === "Driver app" ? "driver" : "customer"}`} sx={{ p: 2, borderRadius: "8px", border: "1px solid", borderColor: "divider", bgcolor: "background.paper" }}>
+              <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "text.secondary" }}>
+                {label}
+              </Typography>
+              <Typography variant="h2" sx={{ mt: 0.6 }}>
+                {count ? String(count.total) : "—"}
+              </Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+                {count ? `Android ${count.android} · iPhone ${count.ios}` : "Download counts unavailable"}
+              </Typography>
+            </Box>
+          ))}
+        </Box>
       </Box>
 
       <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 1.5 }}>
