@@ -42,6 +42,7 @@ import { CancelDisputeAlert } from "@/components/rides/CancelDisputeAlert";
 import { SignIn } from "@/components/shell/SignIn";
 import { Pill } from "@/components/ui/Chrome";
 import { roleLabel, sectionLabel, type Section } from "@/lib/access";
+import { setStoredAdminToken } from "@/lib/api";
 import { useAdminStore } from "@/store/useAdminStore";
 import { useUiStore } from "@/store/useUiStore";
 
@@ -172,6 +173,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   if (!hasHydrated) return <Box sx={{ minHeight: "100vh", bgcolor: "background.default" }} />;
+  // Invite links open before sign-in. The page creates the operator login.
+  if (pathname.startsWith("/invite/")) return <Box sx={{ minHeight: "100vh", bgcolor: "background.default" }}>{children}</Box>;
   if (!person) return <SignIn />;
 
   return (
@@ -208,7 +211,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               </Box>
               <Divider />
               {canView("access") ? <MenuItem component={NextLink} href="/access" onClick={() => setMenu(null)}>Manage access</MenuItem> : null}
-              <MenuItem onClick={() => { setStaffId(null); setNavOpen(false); setMenu(null); }}>
+              <MenuItem onClick={() => { setStoredAdminToken(null); setStaffId(null); setNavOpen(false); setMenu(null); }}>
                 <LogoutOutlinedIcon sx={{ fontSize: 18, mr: 1 }} /> Sign out
               </MenuItem>
             </Menu>
