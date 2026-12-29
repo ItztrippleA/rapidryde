@@ -83,18 +83,28 @@ export class AuthService implements OnModuleInit {
 
   private async ensureAdmin() {
     const password = this.config.get<string>('RAPYD_ADMIN_PASSWORD') || 'desk';
+    // Always repair the built-in desk admin, never an invited operator.
     const admin =
-      (await this.store.listUsers({ role: 'admin' }))[0] ||
-      (await this.store.findUserById('admin_desk'));
+      (await this.store.findUserById('admin_desk')) ||
+      (await this.store.listUsers({ role: 'admin' })).find(
+        (user) => !user.adminRole || user.adminRole === 'owner',
+      );
     if (!admin) return;
     if (
       !admin.passwordHash ||
       admin.passwordHash === 'desk' ||
-      admin.passwordHash.length < 20
+      admin.passwordHash.length < 20 ||
+      !admin.adminRole
     ) {
       await this.store.upsertUser({
         ...admin,
-        passwordHash: hashSync(password, 10),
+        adminRole: admin.adminRole || 'owner',
+        passwordHash:
+          !admin.passwordHash ||
+          admin.passwordHash === 'desk' ||
+          admin.passwordHash.length < 20
+            ? hashSync(password, 10)
+            : admin.passwordHash,
       });
     }
   }
@@ -457,7 +467,8 @@ export class AuthService implements OnModuleInit {
     if (!row) throw new UnauthorizedException('Verify your phone first');
   }
 
-  private async issue(user: StoredUser) {
+  /** Issue a session token for any account, including invited admin operators. */
+  async issue(user: StoredUser) {
     const ensured = await this.ensurePublicCode(user);
     const payload: JwtPayload = {
       sub: ensured.id,

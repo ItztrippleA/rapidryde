@@ -51,9 +51,32 @@ export type UserIdentity = {
   updatedAt?: number;
 };
 
+/** Desk role for an admin account. Matches the admin console roles. */
+export type AdminRole =
+  | 'owner'
+  | 'operations'
+  | 'support'
+  | 'finance'
+  | 'viewer';
+
+/** One-time link that lets a person create an admin console login. */
+export type AdminInvite = {
+  token: string;
+  email: string;
+  name?: string;
+  role: AdminRole;
+  invitedBy?: string;
+  createdAt: number;
+  expiresAt: number;
+  acceptedAt?: number;
+  acceptedUserId?: string;
+};
+
 export type StoredUser = {
   id: string;
   role: 'customer' | 'driver' | 'admin';
+  /** Desk role when role is admin. */
+  adminRole?: AdminRole;
   phone: string;
   email?: string;
   googleId?: string;

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { AdminStaffModule } from './admin-staff/admin-staff.module';
 import { AuthModule } from './auth/auth.module';
 import { DriversModule } from './drivers/drivers.module';
 import { MailModule } from './mail/mail.module';
@@ -29,6 +30,7 @@ import { HealthController } from './health.controller';
     QueueModule,
     SchedulerModule,
     AuthModule,
+    AdminStaffModule,
     UsersModule,
     DriversModule,
     PricingModule,

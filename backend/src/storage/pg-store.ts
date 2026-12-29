@@ -24,6 +24,7 @@ import type {
   DriverSubscriptionRow,
 } from '../subscriptions/subscription.types';
 import type {
+  AdminInvite,
   DriverApplication,
   OtpVerification,
   StoredOtp,
@@ -84,6 +85,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS public_code TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_hash TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pay_mode TEXT NOT NULL DEFAULT 'none';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS commission_percent INTEGER;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS users_public_code_uidx ON users (public_code) WHERE public_code IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_nin_hash_uidx ON users (nin_hash) WHERE nin_hash IS NOT NULL;
 
@@ -397,6 +399,18 @@ CREATE TABLE IF NOT EXISTS driver_commission_grace_trips (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS driver_commission_grace_driver_idx ON driver_commission_grace_trips (driver_id);
+
+CREATE TABLE IF NOT EXISTS admin_invites (
+  token TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  name TEXT,
+  admin_role TEXT NOT NULL,
+  invited_by TEXT,
+  created_at BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  accepted_at BIGINT,
+  accepted_user_id TEXT
+);
 `;
 
 @Injectable()
@@ -506,6 +520,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
     return {
       id: row.id,
       role: row.role,
+      adminRole: row.admin_role || undefined,
       phone: row.phone,
       email: row.email || undefined,
       googleId: row.google_id || undefined,
@@ -576,6 +591,69 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
 
   async deleteKv(key: string) {
     await this.pool.query(`DELETE FROM app_kv WHERE key = $1`, [key]);
+  }
+
+  private mapInvite(row: QueryResultRow): AdminInvite {
+    return {
+      token: row.token,
+      email: row.email,
+      name: row.name || undefined,
+      role: row.admin_role as AdminInvite['role'],
+      invitedBy: row.invited_by || undefined,
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      acceptedAt: row.accepted_at ? Number(row.accepted_at) : undefined,
+      acceptedUserId: row.accepted_user_id || undefined,
+    };
+  }
+
+  async saveAdminInvite(invite: AdminInvite) {
+    await this.pool.query(
+      `INSERT INTO admin_invites (token, email, name, admin_role, invited_by, created_at, expires_at, accepted_at, accepted_user_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (token) DO UPDATE SET
+         email = EXCLUDED.email,
+         name = EXCLUDED.name,
+         admin_role = EXCLUDED.admin_role,
+         expires_at = EXCLUDED.expires_at,
+         accepted_at = EXCLUDED.accepted_at,
+         accepted_user_id = EXCLUDED.accepted_user_id`,
+      [
+        invite.token,
+        invite.email,
+        invite.name || null,
+        invite.role,
+        invite.invitedBy || null,
+        invite.createdAt,
+        invite.expiresAt,
+        invite.acceptedAt ?? null,
+        invite.acceptedUserId || null,
+      ],
+    );
+    return invite;
+  }
+
+  async getAdminInvite(token: string) {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM admin_invites WHERE token = $1 LIMIT 1`,
+      [token],
+    );
+    return rows[0] ? this.mapInvite(rows[0]) : null;
+  }
+
+  async listAdminInvites() {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM admin_invites ORDER BY created_at DESC`,
+    );
+    return rows.map((row) => this.mapInvite(row));
+  }
+
+  async deleteAdminInvite(token: string) {
+    const { rowCount } = await this.pool.query(
+      `DELETE FROM admin_invites WHERE token = $1`,
+      [token],
+    );
+    return (rowCount || 0) > 0;
   }
 
   private cancelFeeKey(customerId: string) {
@@ -727,9 +805,9 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       `INSERT INTO users (
          id, role, phone, email, google_id, password_hash, name,
          first_name, last_name, middle_name, referral, photo_url,
-         dob, gender, address, state, city, lga, identity, nin_hash, public_code, status, created_at, updated_at
+         dob, gender, address, state, city, lga, identity, nin_hash, public_code, status, created_at, updated_at, admin_role
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25
        )
        ON CONFLICT (id) DO UPDATE SET
          role = EXCLUDED.role,
@@ -753,7 +831,8 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
          nin_hash = COALESCE(EXCLUDED.nin_hash, users.nin_hash),
          public_code = COALESCE(EXCLUDED.public_code, users.public_code),
          status = EXCLUDED.status,
-         updated_at = EXCLUDED.updated_at`,
+         updated_at = EXCLUDED.updated_at,
+         admin_role = COALESCE(EXCLUDED.admin_role, users.admin_role)`,
       [
         user.id,
         user.role,
@@ -779,6 +858,7 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         user.status,
         user.createdAt,
         updatedAt,
+        user.adminRole || null,
       ],
     );
     return { ...user, name: name || undefined, updatedAt };
