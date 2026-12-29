@@ -7,6 +7,7 @@ import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import DashboardOutlinedIcon from "@mui/icons-material/DashboardOutlined";
 import DirectionsCarOutlinedIcon from "@mui/icons-material/DirectionsCarOutlined";
 import GroupOutlinedIcon from "@mui/icons-material/GroupOutlined";
+import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import InsightsOutlinedIcon from "@mui/icons-material/InsightsOutlined";
 import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
@@ -90,6 +91,7 @@ const groups: { label: string; items: { href: string; section: Section; label: s
       { href: "/config", section: "config", label: "Configuration", icon: TuneOutlinedIcon },
       { href: "/doc", section: "doc", label: "Doc", icon: MenuBookOutlinedIcon },
       { href: "/access", section: "access", label: "Access", icon: AdminPanelSettingsOutlinedIcon },
+      { href: "/audit", section: "audit", label: "Audit log", icon: HistoryOutlinedIcon },
     ],
   },
 ];

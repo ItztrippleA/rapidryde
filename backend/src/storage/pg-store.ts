@@ -32,6 +32,7 @@ import type {
   StoredUser,
   TripIssue,
 } from './types';
+import type { AuditFilter, AuditLogRow } from '../audit/audit.types';
 import type {
   LedgerEntry,
   PaymentRecord,
@@ -419,6 +420,28 @@ CREATE TABLE IF NOT EXISTS admin_invites (
   accepted_at BIGINT,
   accepted_user_id TEXT
 );
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'success',
+  actor_id TEXT,
+  actor_name TEXT,
+  actor_email TEXT,
+  actor_role TEXT,
+  target_type TEXT,
+  target_id TEXT,
+  target_label TEXT,
+  detail TEXT,
+  ip TEXT,
+  user_agent TEXT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON audit_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_actor_idx ON audit_logs (actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_target_idx ON audit_logs (target_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_kind_idx ON audit_logs (kind, status, created_at DESC);
 `;
 
 @Injectable()
@@ -2232,6 +2255,68 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       LIMIT $${params.length}`;
     const { rows } = await this.pool.query(sql, params);
     return rows.map((row) => this.mapWaitlist(row));
+  }
+
+  async recordAuditLog(row: AuditLogRow) {
+    await this.pool.query(
+      `INSERT INTO audit_logs (id, kind, action, status, actor_id, actor_name, actor_email, actor_role,
+         target_type, target_id, target_label, detail, ip, user_agent, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+      [
+        row.id,
+        row.kind,
+        row.action,
+        row.status,
+        row.actorId,
+        row.actorName,
+        row.actorEmail,
+        row.actorRole,
+        row.targetType,
+        row.targetId,
+        row.targetLabel,
+        row.detail,
+        row.ip,
+        row.userAgent,
+        row.createdAt,
+      ],
+    );
+  }
+
+  async listAuditLogs(filter: AuditFilter = {}): Promise<AuditLogRow[]> {
+    const limit = Math.min(500, Math.max(1, Number(filter.limit) || 200));
+    const where: string[] = [];
+    const args: unknown[] = [];
+    const add = (clause: string, value: unknown) => {
+      args.push(value);
+      where.push(clause.replace('?', `$${args.length}`));
+    };
+    if (filter.kind) add('kind = ?', filter.kind);
+    if (filter.status) add('status = ?', filter.status);
+    if (filter.actorId) add('actor_id = ?', filter.actorId);
+    if (filter.targetId) add('target_id = ?', filter.targetId);
+    args.push(limit);
+    const { rows } = await this.pool.query(
+      `SELECT * FROM audit_logs ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+       ORDER BY created_at DESC LIMIT $${args.length}`,
+      args,
+    );
+    return rows.map((row) => ({
+      id: row.id as string,
+      kind: row.kind as AuditLogRow['kind'],
+      action: row.action as string,
+      status: row.status as AuditLogRow['status'],
+      actorId: (row.actor_id as string) || null,
+      actorName: (row.actor_name as string) || null,
+      actorEmail: (row.actor_email as string) || null,
+      actorRole: (row.actor_role as string) || null,
+      targetType: (row.target_type as string) || null,
+      targetId: (row.target_id as string) || null,
+      targetLabel: (row.target_label as string) || null,
+      detail: (row.detail as string) || null,
+      ip: (row.ip as string) || null,
+      userAgent: (row.user_agent as string) || null,
+      createdAt: Number(row.created_at),
+    }));
   }
 
   async recordAppDownload(row: {

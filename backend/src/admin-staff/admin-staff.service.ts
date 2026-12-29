@@ -8,7 +8,8 @@ import {
 } from '@nestjs/common';
 import { compareSync, hashSync } from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
-import { AuthService } from '../auth/auth.service';
+import { AuditService } from '../audit/audit.service';
+import { AuthService, type RequestMeta } from '../auth/auth.service';
 import { PgStore } from '../storage/pg-store';
 import type { AdminInvite, AdminRole, StoredUser } from '../storage/types';
 
@@ -23,6 +24,7 @@ export class AdminStaffService {
   constructor(
     private readonly store: PgStore,
     private readonly auth: AuthService,
+    private readonly audit: AuditService,
   ) {}
 
   private inviteStatus(invite: AdminInvite): InviteStatus {
@@ -115,6 +117,7 @@ export class AdminStaffService {
   async acceptInvite(
     token: string,
     input: { name: string; password: string },
+    meta?: RequestMeta,
   ) {
     const invite = await this.store.getAdminInvite(token);
     if (!invite) throw new NotFoundException('This invite link is not valid.');
@@ -153,26 +156,69 @@ export class AdminStaffService {
       acceptedAt: Date.now(),
       acceptedUserId: user.id,
     });
+    void this.audit.record({
+      kind: 'action',
+      action: 'staff.accept_invite',
+      actorId: user.id,
+      actorRole: user.adminRole,
+      targetType: 'staff',
+      targetId: user.id,
+      targetLabel: user.email || email,
+      detail: `Created ${invite.role} operator`,
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
     return this.publicStaff(user);
   }
 
-  async login(email: string, password: string) {
+  async login(email: string, password: string, meta?: RequestMeta) {
     const normalised = String(email || '').trim().toLowerCase();
-    if (!normalised) throw new UnauthorizedException('Bad credentials');
+    const fail = (detail: string, userId?: string) => {
+      void this.audit.record({
+        kind: 'login',
+        action: 'login.admin',
+        status: 'failed',
+        actorId: userId || null,
+        targetType: 'staff',
+        targetId: userId || null,
+        targetLabel: normalised || null,
+        detail,
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
+    };
+    if (!normalised) {
+      fail('Missing email');
+      throw new UnauthorizedException('Bad credentials');
+    }
     const user = await this.store.findUserByEmailAndRole(normalised, 'admin');
     if (
       !user ||
       !user.passwordHash ||
       !compareSync(String(password || ''), user.passwordHash)
     ) {
+      fail('Wrong email or password', user?.id);
       throw new UnauthorizedException('Bad credentials');
     }
     if (user.status !== 'active') {
+      fail('Account suspended', user.id);
       throw new ForbiddenException(
         'This operator account is suspended. Ask an owner to restore it.',
       );
     }
     const session = await this.auth.issue(user);
+    void this.audit.record({
+      kind: 'login',
+      action: 'login.admin',
+      status: 'success',
+      actorId: user.id,
+      actorRole: user.adminRole,
+      targetType: 'staff',
+      targetId: user.id,
+      targetLabel: user.email || normalised,
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
     return {
       token: session.token,
       refresh: session.refresh,
@@ -185,5 +231,43 @@ export class AdminStaffService {
     return users
       .filter((user) => Boolean(user.email))
       .map((user) => this.publicStaff(user));
+  }
+
+  async deleteStaff(id: string, actorId: string) {
+    const actor = await this.store.findUserById(actorId);
+    if (
+      !actor ||
+      actor.role !== 'admin' ||
+      (actor.adminRole || 'viewer') !== 'owner'
+    ) {
+      throw new ForbiddenException('Only owners can delete operators.');
+    }
+    const target = await this.store.findUserById(id);
+    if (!target || target.role !== 'admin') {
+      throw new NotFoundException('Operator not found.');
+    }
+    if (target.id === actor.id) {
+      throw new BadRequestException('You cannot delete your own account.');
+    }
+    if (target.adminRole === 'owner') {
+      const activeOwners = (await this.store.listUsers({ role: 'admin' })).filter(
+        (user) => user.adminRole === 'owner' && user.status === 'active',
+      );
+      if (activeOwners.length <= 1) {
+        throw new BadRequestException('Cannot delete the last owner.');
+      }
+    }
+    await this.store.deleteUser(target.id);
+    void this.audit.record({
+      kind: 'action',
+      action: 'staff.delete',
+      actorId: actor.id,
+      actorRole: actor.adminRole,
+      targetType: 'staff',
+      targetId: target.id,
+      targetLabel: target.email || target.name || target.id,
+      detail: `Removed ${target.adminRole || 'operator'} operator`,
+    });
+    return { ok: true };
   }
 }

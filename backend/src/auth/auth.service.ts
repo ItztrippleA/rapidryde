@@ -11,6 +11,7 @@ import { compareSync, hashSync } from 'bcryptjs';
 import { randomInt } from 'node:crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { v4 as uuidv4 } from 'uuid';
+import { AuditService } from '../audit/audit.service';
 import { allocatePublicCode } from '../lib/public-code';
 import { DojahService } from '../partners/dojah.service';
 import { JobsService } from '../queue/jobs.service';
@@ -40,6 +41,9 @@ export type ResetInput = {
   role?: Role;
 };
 
+/** Request facts saved on audit rows. */
+export type RequestMeta = { ip?: string; userAgent?: string };
+
 @Injectable()
 export class AuthService implements OnModuleInit {
   private readonly log = new Logger(AuthService.name);
@@ -52,6 +56,7 @@ export class AuthService implements OnModuleInit {
     private readonly jobs: JobsService,
     private readonly dojah: DojahService,
     private readonly cloudinary: CloudinaryService,
+    private readonly audit: AuditService,
   ) {}
 
   async onModuleInit() {
@@ -161,25 +166,63 @@ export class AuthService implements OnModuleInit {
     return `ov_${uuidv4().replace(/-/g, '')}`;
   }
 
-  async login(phone: string, password: string, role?: Role) {
+  async login(
+    phone: string,
+    password: string,
+    role?: Role,
+    meta?: RequestMeta,
+  ) {
+    const id = String(phone || '').trim();
+    const fail = (detail: string, userId?: string) => {
+      void this.audit.record({
+        kind: 'login',
+        action: role ? `login.${role}` : 'login',
+        status: 'failed',
+        actorId: userId || null,
+        targetType: 'account',
+        targetId: userId || null,
+        targetLabel: id,
+        detail: role ? `${detail} (role ${role})` : detail,
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
+    };
+    const done = (user: StoredUser) => {
+      void this.audit.record({
+        kind: 'login',
+        action: role ? `login.${role}` : 'login',
+        status: 'success',
+        actorId: user.id,
+        targetType: 'account',
+        targetId: user.id,
+        targetLabel: user.email || user.phone,
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
+    };
     if (role) {
       const forRole = await this.store.findUserByPhoneAndRole(phone, role);
       if (!forRole) {
         const others = await this.store.findUsersByPhone(phone);
         if (others.length) {
+          fail(`No ${role} account for this number`);
           throw new UnauthorizedException(
             `No ${role} account for this number — create one in the ${role} app.`,
           );
         }
+        fail('Unknown account');
         throw new UnauthorizedException('Bad credentials');
       }
       if (
         !forRole.passwordHash ||
         !compareSync(password, forRole.passwordHash)
       ) {
+        fail('Wrong password', forRole.id);
         throw new UnauthorizedException('Bad credentials');
       }
-      return this.issue(forRole);
+      const result = await this.issue(forRole);
+      done(forRole);
+      return result;
     }
 
     const candidates = await this.store.findUsersByPhone(phone);
@@ -188,11 +231,16 @@ export class AuthService implements OnModuleInit {
         Boolean(candidate.passwordHash) &&
         compareSync(password, candidate.passwordHash as string),
     );
-    if (!user) throw new UnauthorizedException('Bad credentials');
-    return this.issue(user);
+    if (!user) {
+      fail('Wrong password or unknown account');
+      throw new UnauthorizedException('Bad credentials');
+    }
+    const result = await this.issue(user);
+    done(user);
+    return result;
   }
 
-  async register(input: RegisterInput) {
+  async register(input: RegisterInput, meta?: RequestMeta) {
     const role = input.role;
     if (role !== 'customer' && role !== 'driver') {
       throw new UnauthorizedException('Invalid role');
@@ -262,10 +310,22 @@ export class AuthService implements OnModuleInit {
         vars: { name: name || 'there', email: resolvedEmail },
       });
     }
-    return this.issue(user);
+    const session = await this.issue(user);
+    void this.audit.record({
+      kind: 'action',
+      action: 'account.register',
+      actorId: id,
+      targetType: 'account',
+      targetId: id,
+      targetLabel: resolvedEmail || input.phone,
+      detail: `New ${role} account`,
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
+    return session;
   }
 
-  async resetPassword(input: ResetInput) {
+  async resetPassword(input: ResetInput, meta?: RequestMeta) {
     const role = input.role || 'customer';
     await this.consumeVerification(
       input.verificationToken,
@@ -292,10 +352,24 @@ export class AuthService implements OnModuleInit {
       ...user,
       passwordHash: hashSync(input.password, 10),
     });
+    void this.audit.record({
+      kind: 'action',
+      action: 'account.reset_password',
+      actorId: updated.id,
+      targetType: 'account',
+      targetId: updated.id,
+      targetLabel: updated.email || updated.phone,
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
     return this.issue(updated);
   }
 
-  async loginWithGoogle(idToken: string, role: Role = 'customer') {
+  async loginWithGoogle(
+    idToken: string,
+    role: Role = 'customer',
+    meta?: RequestMeta,
+  ) {
     if (role !== 'customer' && role !== 'driver') {
       throw new UnauthorizedException('Invalid role');
     }
@@ -307,12 +381,32 @@ export class AuthService implements OnModuleInit {
     }
 
     const client = this.googleClient || new OAuth2Client(audiences[0]);
-    const ticket = await client.verifyIdToken({
-      idToken,
-      audience: audiences,
-    });
+    let ticket: any;
+    try {
+      ticket = await client.verifyIdToken({ idToken, audience: audiences });
+    } catch {
+      void this.audit.record({
+        kind: 'login',
+        action: `login.google.${role}`,
+        status: 'failed',
+        targetType: 'account',
+        detail: 'Google token rejected',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
+      throw new UnauthorizedException('Invalid Google token');
+    }
     const payload = ticket.getPayload();
     if (!payload?.sub || !payload.email) {
+      void this.audit.record({
+        kind: 'login',
+        action: `login.google.${role}`,
+        status: 'failed',
+        targetType: 'account',
+        detail: 'Google token has no email',
+        ip: meta?.ip,
+        userAgent: meta?.userAgent,
+      });
       throw new UnauthorizedException('Invalid Google token');
     }
 
@@ -385,6 +479,17 @@ export class AuthService implements OnModuleInit {
     }
 
     const issued = await this.issue(user);
+    void this.audit.record({
+      kind: 'login',
+      action: `login.google.${role}`,
+      status: 'success',
+      actorId: user.id,
+      targetType: 'account',
+      targetId: user.id,
+      targetLabel: payload.email,
+      ip: meta?.ip,
+      userAgent: meta?.userAgent,
+    });
     return {
       ...issued,
       needsProfile: needsCustomerProfile(user),

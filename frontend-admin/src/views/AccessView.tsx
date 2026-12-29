@@ -20,6 +20,7 @@ import {
   createAdminInvite,
   hasApi,
   listAdminInvites,
+  deleteAdminStaff,
   listAdminStaff,
   revokeAdminInvite,
   type AdminInviteInfo,
@@ -54,6 +55,7 @@ export function AccessView() {
   const [createdLink, setCreatedLink] = useState("");
   const [invites, setInvites] = useState<AdminInviteInfo[]>([]);
   const [operators, setOperators] = useState<OperatorAccount[]>([]);
+  const [deleteOperatorId, setDeleteOperatorId] = useState<string | null>(null);
   const [copied, setCopied] = useState("");
   const [revokeToken, setRevokeToken] = useState<string | null>(null);
   const localStaff = staff.filter((member) => member.password.length > 0);
@@ -123,6 +125,20 @@ export function AccessView() {
     }
   };
 
+  const doDeleteOperator = async () => {
+    const id = deleteOperatorId;
+    setDeleteOperatorId(null);
+    if (!id) return;
+    try {
+      const { token } = await adminLogin();
+      await deleteAdminStaff(token, id);
+      setOperators((list) => list.filter((item) => item.id !== id));
+    } catch (err) {
+      // Surface the error through the invite error slot.
+      setInviteError(apiErrorMessage(err, "Could not delete the operator."));
+    }
+  };
+
   return (
     <Box>
       <PageHeader
@@ -157,6 +173,7 @@ export function AccessView() {
               <TableCell>Role</TableCell>
               <TableCell>Status</TableCell>
               <TableCell>Sign in</TableCell>
+              {edit ? <TableCell /> : null}
             </TableRow>
           </TableHead>
           <TableBody>
@@ -175,6 +192,11 @@ export function AccessView() {
                 <TableCell>{roleLabel[member.role]}</TableCell>
                 <TableCell><Pill tone={member.status === "active" ? "ok" : "hot"}>{member.status}</Pill></TableCell>
                 <TableCell><Typography color="text.secondary" sx={{ fontSize: 13 }}>Email and their own password</Typography></TableCell>
+                {edit ? (
+                  <TableCell align="right">
+                    <Button size="small" color="error" onClick={() => setDeleteOperatorId(member.id)}>Delete</Button>
+                  </TableCell>
+                ) : null}
               </TableRow>
             ))}
           </TableBody>
@@ -319,6 +341,7 @@ export function AccessView() {
       </Editor>
       <Confirm open={Boolean(removeId)} title="Remove this operator?" body="They lose the console. The last active owner cannot be removed." onClose={() => setRemoveId(null)} onConfirm={() => { if (removeId) removeStaff(removeId); setRemoveId(null); }} />
       <Confirm open={Boolean(revokeToken)} title="Revoke this invite link?" body="The link stops working. You can create a new one later." confirmLabel="Revoke" onClose={() => setRevokeToken(null)} onConfirm={() => void doRevoke()} />
+      <Confirm open={Boolean(deleteOperatorId)} title="Delete this operator?" body="They lose the console and cannot sign in again." confirmLabel="Delete" onClose={() => setDeleteOperatorId(null)} onConfirm={() => void doDeleteOperator()} />
     </Box>
   );
 }

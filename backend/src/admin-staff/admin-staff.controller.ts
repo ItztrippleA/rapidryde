@@ -15,6 +15,7 @@ import {
   IsString,
   MinLength,
 } from 'class-validator';
+import type { Request } from 'express';
 import type { JwtPayload } from '../auth/auth.types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -57,8 +58,11 @@ export class AdminStaffController {
 
   /** Public: an invited operator signs in with email and password. */
   @Post('admin/staff/login')
-  login(@Body() body: StaffLoginDto) {
-    return this.staff.login(body.email, body.password);
+  login(@Req() req: Request, @Body() body: StaffLoginDto) {
+    return this.staff.login(body.email, body.password, {
+      ip: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -66,6 +70,13 @@ export class AdminStaffController {
   @Get('admin/staff')
   listStaff() {
     return this.staff.listStaff();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @Delete('admin/staff/:id')
+  deleteStaff(@Req() req: { user: JwtPayload }, @Param('id') id: string) {
+    return this.staff.deleteStaff(id, req.user.sub);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -103,7 +114,14 @@ export class AdminStaffController {
 
   /** Public: accept the invite and create the operator login. */
   @Post('admin-invites/:token/accept')
-  acceptInvite(@Param('token') token: string, @Body() body: AcceptInviteDto) {
-    return this.staff.acceptInvite(token, body);
+  acceptInvite(
+    @Req() req: Request,
+    @Param('token') token: string,
+    @Body() body: AcceptInviteDto,
+  ) {
+    return this.staff.acceptInvite(token, body, {
+      ip: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
   }
 }

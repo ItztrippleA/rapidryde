@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { AdminStaffModule } from './admin-staff/admin-staff.module';
+import { AuditInterceptor } from './audit/audit.interceptor';
+import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { DriversModule } from './drivers/drivers.module';
 import { DownloadsModule } from './downloads/downloads.module';
@@ -30,6 +33,7 @@ import { HealthController } from './health.controller';
     MailModule,
     QueueModule,
     SchedulerModule,
+    AuditModule,
     AuthModule,
     AdminStaffModule,
     UsersModule,
@@ -49,5 +53,8 @@ import { HealthController } from './health.controller';
     SubscriptionsModule,
   ],
   controllers: [HealthController],
+  providers: [
+    { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
+  ],
 })
 export class AppModule {}

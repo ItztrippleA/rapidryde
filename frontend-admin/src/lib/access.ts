@@ -18,7 +18,8 @@ export type Section =
   | "support"
   | "config"
   | "doc"
-  | "access";
+  | "access"
+  | "audit";
 
 export const sections: Section[] = [
   "dashboard",
@@ -39,6 +40,7 @@ export const sections: Section[] = [
   "config",
   "doc",
   "access",
+  "audit",
 ];
 
 export const sectionLabel: Record<Section, string> = {
@@ -60,6 +62,7 @@ export const sectionLabel: Record<Section, string> = {
   config: "Configuration",
   doc: "Doc",
   access: "Access",
+  audit: "Audit log",
 };
 
 export const roleLabel: Record<StaffRole, string> = {
@@ -75,7 +78,7 @@ const all = sections;
 export const grants: Record<StaffRole, { view: Section[]; edit: Section[] }> = {
   owner: { view: all, edit: all },
   operations: {
-    view: ["dashboard", "analytics", "drivers", "customers", "survey", "map", "rides", "deliveries", "zones", "support", "doc"],
+    view: ["dashboard", "analytics", "drivers", "customers", "survey", "map", "rides", "deliveries", "zones", "support", "doc", "audit"],
     edit: ["drivers", "customers", "survey", "rides", "deliveries", "zones"],
   },
   support: {

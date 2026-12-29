@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Post, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
 import { IsIn, IsOptional, IsString, MinLength } from 'class-validator';
-import { AuthService } from './auth.service';
+import { AuthService, type RequestMeta } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import type { JwtPayload, Role } from './auth.types';
 
@@ -109,6 +110,10 @@ class GoogleDto {
   role?: Role;
 }
 
+function metaFrom(req: Request): RequestMeta {
+  return { ip: req.ip, userAgent: req.headers['user-agent'] };
+}
+
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
@@ -124,18 +129,27 @@ export class AuthController {
   }
 
   @Post('login')
-  login(@Body() body: LoginDto) {
-    return this.auth.login(body.phone, body.password, body.role);
+  login(@Req() req: Request, @Body() body: LoginDto) {
+    return this.auth.login(
+      body.phone,
+      body.password,
+      body.role,
+      metaFrom(req),
+    );
   }
 
   @Post('google')
-  google(@Body() body: GoogleDto) {
-    return this.auth.loginWithGoogle(body.idToken, body.role || 'customer');
+  google(@Req() req: Request, @Body() body: GoogleDto) {
+    return this.auth.loginWithGoogle(
+      body.idToken,
+      body.role || 'customer',
+      metaFrom(req),
+    );
   }
 
   @Post('register')
-  register(@Body() body: RegisterDto) {
-    return this.auth.register(body);
+  register(@Req() req: Request, @Body() body: RegisterDto) {
+    return this.auth.register(body, metaFrom(req));
   }
 
   @Post('refresh')
@@ -144,8 +158,8 @@ export class AuthController {
   }
 
   @Post('reset')
-  reset(@Body() body: ResetDto) {
-    return this.auth.resetPassword(body);
+  reset(@Req() req: Request, @Body() body: ResetDto) {
+    return this.auth.resetPassword(body, metaFrom(req));
   }
 
   @UseGuards(JwtAuthGuard)

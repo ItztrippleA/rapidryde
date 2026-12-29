@@ -104,6 +104,13 @@ export function listAdminStaff(token: string) {
   return api<OperatorAccount[]>("/admin/staff", { token });
 }
 
+export function deleteAdminStaff(token: string, id: string) {
+  return api<{ ok: boolean }>(`/admin/staff/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    token,
+  });
+}
+
 export function checkAdminInvite(inviteToken: string) {
   return api<InviteCheck>(`/admin-invites/${encodeURIComponent(inviteToken)}`);
 }
@@ -113,6 +120,37 @@ export function acceptAdminInvite(inviteToken: string, body: { name: string; pas
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export type AuditLogRow = {
+  id: string;
+  kind: "login" | "action";
+  action: string;
+  status: "success" | "failed";
+  actorId: string | null;
+  actorName: string | null;
+  actorEmail: string | null;
+  actorRole: string | null;
+  targetType: string | null;
+  targetId: string | null;
+  targetLabel: string | null;
+  detail: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: number;
+};
+
+export function listAuditLogs(
+  token: string,
+  params: { limit?: number; kind?: string; status?: string; targetId?: string } = {},
+) {
+  const query = new URLSearchParams();
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.kind) query.set("kind", params.kind);
+  if (params.status) query.set("status", params.status);
+  if (params.targetId) query.set("targetId", params.targetId);
+  const suffix = query.toString();
+  return api<AuditLogRow[]>(`/admin/audit${suffix ? `?${suffix}` : ""}`, { token });
 }
 
 /** Read a backend error message from an api() failure. */
