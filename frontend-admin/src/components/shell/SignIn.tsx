@@ -10,7 +10,6 @@ import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import { useState } from "react";
 import { Mark } from "@/components/brand/Mark";
-import { roleLabel } from "@/lib/access";
 import { apiErrorMessage, hasApi, setStoredAdminToken, staffLogin } from "@/lib/api";
 import { useAdminStore } from "@/store/useAdminStore";
 import { useUiStore } from "@/store/useUiStore";
@@ -94,21 +93,6 @@ export function SignIn() {
           <TextField label="Password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
           {error ? <Typography color="error" sx={{ fontSize: 13 }}>{error}</Typography> : null}
           <Button type="submit" variant="contained" size="large" disabled={busy}>{busy ? "Signing in..." : "Sign in"}</Button>
-        </Box>
-        <Typography sx={{ mt: 3, mb: 1, fontSize: 12, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "text.secondary" }}>Operator accounts</Typography>
-        <Box sx={{ display: "grid", gap: 0.8 }}>
-          {staff.filter((member) => member.status === "active" && member.password).map((member) => (
-            <Box
-              key={member.id}
-              component="button"
-              type="button"
-              onClick={() => { setEmail(member.email); setPassword(member.password); setError(""); }}
-              sx={{ textAlign: "left", border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "transparent", color: "inherit", px: 1.2, py: 1, cursor: "pointer", font: "inherit", "&:hover": { bgcolor: "action.hover" } }}
-            >
-              <Box sx={{ fontWeight: 650, fontSize: 14 }}>{member.name}</Box>
-              <Box sx={{ fontSize: 12, color: "text.secondary" }}>{member.email} · {roleLabel[member.role]} · {member.password}</Box>
-            </Box>
-          ))}
         </Box>
       </Box>
     </Box>
