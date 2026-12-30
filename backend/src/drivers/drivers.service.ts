@@ -17,6 +17,12 @@ import type {
 
 export type DriverDutyStatus = 'offline' | 'available' | 'on_trip' | 'busy';
 
+function vehicleBits(vehicle: Record<string, unknown> | null | undefined) {
+  const v = (vehicle || {}) as Record<string, unknown>;
+  const classId = String(v.classId || v.class || 'ryde').toLowerCase();
+  return { classId };
+}
+
 type DestinationPrefs = {
   destinationEnabled?: boolean;
   destinationLabel?: string | null;
@@ -364,7 +370,7 @@ export class DriversService {
       onlineOnly: true,
     });
     const freshAfter = Date.now() - DriversService.PRESENCE_FRESH_MS;
-    return live
+    const filtered = live
       .filter(
         (driver) =>
           driver.status === 'available' &&
@@ -374,12 +380,20 @@ export class DriversService {
           Number.isFinite(driver.latitude) &&
           Number.isFinite(driver.longitude) &&
           (!opts.alongOnly || Boolean(driver.alongEnabled)),
-      )
-      .map((driver) => {
+      );
+    const mapped = await Promise.all(
+      filtered.map(async (driver) => {
         const km = kmBetween(
           { latitude: driver.latitude!, longitude: driver.longitude! },
           hub,
         );
+        let classId = 'ryde';
+        try {
+          const app = await this.store.getDriverApplication(driver.driverId);
+          classId = vehicleBits(app?.vehicle).classId || 'ryde';
+        } catch {
+          /* default */
+        }
         return {
           id: driver.driverId,
           latitude: driver.latitude!,
@@ -388,11 +402,78 @@ export class DriversService {
           km: Math.round(km * 10) / 10,
           name: driver.name || 'Driver',
           alongEnabled: Boolean(driver.alongEnabled),
+          classId,
         };
-      })
+      }),
+    );
+    return mapped
       .filter((driver) => driver.km <= radiusKm + 0.05)
       .sort((a, b) => a.km - b.km)
       .slice(0, 20);
+  }
+
+  /** Class availability for the book screen: which car classes have active drivers nearby. */
+  async availableClasses(opts: {
+    latitude: number;
+    longitude: number;
+    radiusKm?: number;
+    city?: string;
+  }) {
+    const radiusKm = Math.max(1, Math.min(40, Number(opts.radiusKm) || 6));
+    const hub = { latitude: opts.latitude, longitude: opts.longitude };
+    const city = opts.city?.trim().toLowerCase() || undefined;
+    const live = await this.store.listLiveDrivers({
+      city,
+      onlineOnly: true,
+    });
+    const freshAfter = Date.now() - DriversService.PRESENCE_FRESH_MS;
+    const counts = new Map<string, { drivers: number; nearestKm: number }>();
+    for (const driver of live) {
+      if (driver.status !== 'available' || driver.lastSeenAt < freshAfter) continue;
+      if (driver.latitude == null || driver.longitude == null) continue;
+      if (!Number.isFinite(driver.latitude) || !Number.isFinite(driver.longitude)) continue;
+      const km = kmBetween(
+        { latitude: driver.latitude, longitude: driver.longitude },
+        hub,
+      );
+      const radius = Number(
+        driver.effectiveRadiusKm ?? driver.maxDispatchRadiusKm ?? 10,
+      );
+      if (km > radius + 0.05) continue;
+      if (km > radiusKm + 0.05 && km > 25) continue;
+      let classId = 'ryde';
+      try {
+        const app = await this.store.getDriverApplication(driver.driverId);
+        classId = vehicleBits(app?.vehicle).classId || 'ryde';
+      } catch {
+        /* default */
+      }
+      const prev = counts.get(classId);
+      if (!prev || km < prev.nearestKm) {
+        counts.set(classId, {
+          drivers: (prev?.drivers || 0) + 1,
+          nearestKm: Math.round(km * 10) / 10,
+        });
+      } else {
+        prev.drivers += 1;
+        counts.set(classId, prev);
+      }
+      if (driver.alongEnabled) {
+        const along = counts.get('along');
+        counts.set('along', {
+          drivers: (along?.drivers || 0) + 1,
+          nearestKm:
+            !along || km < along.nearestKm
+              ? Math.round(km * 10) / 10
+              : along.nearestKm,
+        });
+      }
+    }
+    return Array.from(counts.entries()).map(([classId, info]) => ({
+      classId,
+      drivers: info.drivers,
+      nearestKm: info.nearestKm,
+    }));
   }
 
   /** Customers currently searching, with nearest available drivers and range gaps. */

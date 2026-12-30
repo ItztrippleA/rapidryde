@@ -2186,6 +2186,7 @@ export class RidesService {
         pickup: next.pickup?.label,
         dropoff: next.dropoff?.label,
         payment: next.payment,
+        compensationDue: by === 'customer',
       };
       this.bus.toRide(id, 'ride:cancelled', cancelPayload);
       this.bus.toUser(next.customerId, 'ride:cancelled', cancelPayload);

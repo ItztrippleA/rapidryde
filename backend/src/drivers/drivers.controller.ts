@@ -259,6 +259,29 @@ export class DriversController {
     });
   }
 
+  /** Rider book screen: which car classes currently have active drivers nearby. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer', 'admin')
+  @Get('drivers/available-classes')
+  availableClasses(
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+    @Query('radiusKm') radiusKm?: string,
+    @Query('city') city?: string,
+  ) {
+    const latitude = Number(lat);
+    const longitude = Number(lng);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      return [];
+    }
+    return this.drivers.availableClasses({
+      latitude,
+      longitude,
+      radiusKm: radiusKm != null ? Number(radiusKm) : undefined,
+      city,
+    });
+  }
+
   /** Admin: full driver onboarding applications for desk review */
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
