@@ -210,6 +210,11 @@ export class UsersService {
     );
   }
 
+  /** Admin desk: referral rewards, active discounts and referred signup count. */
+  listReferrals() {
+    return this.store.referralOverview();
+  }
+
   async updateCustomer(
     customerId: string,
     body: {

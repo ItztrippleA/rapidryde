@@ -22,6 +22,7 @@ import NotificationsNoneOutlinedIcon from "@mui/icons-material/NotificationsNone
 import PaymentsOutlinedIcon from "@mui/icons-material/PaymentsOutlined";
 import PollOutlinedIcon from "@mui/icons-material/PollOutlined";
 import RouteOutlinedIcon from "@mui/icons-material/RouteOutlined";
+import RedeemOutlinedIcon from "@mui/icons-material/RedeemOutlined";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
@@ -75,6 +76,7 @@ const groups: { label: string; items: { href: string; section: Section; label: s
       { href: "/pricing", section: "pricing", label: "Pricing", icon: PaymentsOutlinedIcon },
       { href: "/subscriptions", section: "subscriptions", label: "Subscriptions", icon: CardMembershipOutlinedIcon },
       { href: "/promos", section: "promos", label: "Promos", icon: LocalOfferOutlinedIcon },
+      { href: "/referrals", section: "referrals", label: "Referrals", icon: RedeemOutlinedIcon },
     ],
   },
   {

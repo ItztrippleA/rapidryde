@@ -187,6 +187,8 @@ function isAirportPickupLabel(pickup: string) {
 
 const TRAIL_CAP = 400;
 const CHAT_CAP = 200;
+/** Referral reward: 6.5% off driver commission for 7 days per qualified rider. */
+const REFERRAL_DISCOUNT_PERCENT = 6.5;
 
 @Injectable()
 export class RidesService {
@@ -1938,7 +1940,11 @@ export class RidesService {
     // Paid-plan drivers keep the whole fare; pay-as-you-go keeps the 10% rate.
     const access = await this.subscriptions.me(driverId);
     if (access.active) {
-      const pct = Math.max(0, Math.min(100, access.commissionPercent || 0));
+      let pct = Math.max(0, Math.min(100, access.commissionPercent || 0));
+      // Active referral reward: 6.5% off the driver's commission for each new rider.
+      if (user?.referralDiscountUntil && user.referralDiscountUntil > now) {
+        pct = Math.max(0, pct - REFERRAL_DISCOUNT_PERCENT);
+      }
       next.commissionPercent = pct;
       next.earnings = Math.round(
         (next.grossFare > 0 ? next.grossFare : next.fare) * (1 - pct / 100),
@@ -2281,6 +2287,30 @@ export class RidesService {
     if (status === 'completed') {
       void this.jobs.enqueue('ledger.settle', { rideId: id });
       const customer = await this.store.findUserById(next.customerId);
+      if (customer?.referredByDriverId) {
+        try {
+          const reward = await this.store.qualifyReferral(next.customerId, id);
+          if (reward) {
+            this.bus.toDriver(reward.driverId, 'referral:reward', {
+              customerId: next.customerId,
+              discountPercent: REFERRAL_DISCOUNT_PERCENT,
+              until: reward.until,
+            });
+            void this.jobs.enqueue('notify.push', {
+              userIds: [reward.driverId],
+              title: 'Referral reward active',
+              body: `You get ${REFERRAL_DISCOUNT_PERCENT}% off commission for 1 week. A rider you referred completed a trip.`,
+              data: { kind: 'referral_reward' },
+            });
+          }
+        } catch (error) {
+          this.log.warn(
+            `referral reward failed for ${next.customerId}: ${
+              error instanceof Error ? error.message : 'unknown'
+            }`,
+          );
+        }
+      }
       if (customer?.email) {
         void this.jobs.enqueue('mail.send', {
           to: customer.email,

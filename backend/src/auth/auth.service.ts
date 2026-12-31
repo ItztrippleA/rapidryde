@@ -254,6 +254,13 @@ export class AuthService implements OnModuleInit {
     const existing = await this.store.findUserByPhoneAndRole(input.phone, role);
     if (existing) throw new UnauthorizedException('Phone already registered');
 
+    const rawReferral = input.referral?.trim() || '';
+    let referredByDriverId: string | undefined;
+    if (role === 'customer' && rawReferral) {
+      const referrer = await this.store.findDriverByPublicCode(rawReferral);
+      if (referrer) referredByDriverId = referrer.id;
+    }
+
     const firstName = input.firstName?.trim() || '';
     const lastName = input.lastName?.trim() || '';
     const middleName = input.middleName?.trim() || '';
@@ -280,7 +287,8 @@ export class AuthService implements OnModuleInit {
       firstName: firstName || undefined,
       lastName: lastName || undefined,
       middleName: middleName || undefined,
-      referral: input.referral?.trim() || undefined,
+      referral: rawReferral || undefined,
+      referredByDriverId,
       photoUrl: input.photoUrl?.trim() || undefined,
       publicCode,
       status: role === 'driver' ? 'pending' : 'active',
@@ -615,6 +623,8 @@ export class AuthService implements OnModuleInit {
       lastName: user.lastName || null,
       middleName: user.middleName || null,
       referral: user.referral || null,
+      referredByDriverId: user.referredByDriverId || null,
+      referralDiscountUntil: user.referralDiscountUntil ?? null,
       photoUrl: user.photoUrl || null,
       dob: user.dob || null,
       gender: user.gender || null,

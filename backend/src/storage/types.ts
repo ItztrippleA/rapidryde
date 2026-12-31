@@ -86,6 +86,10 @@ export type StoredUser = {
   lastName?: string;
   middleName?: string;
   referral?: string;
+  /** Driver who referred this customer (resolved from the signup code). */
+  referredByDriverId?: string;
+  /** Driver commission discount active until this epoch ms. */
+  referralDiscountUntil?: number | null;
   photoUrl?: string;
   dob?: string;
   gender?: string;

@@ -13,6 +13,7 @@ export type Section =
   | "pricing"
   | "subscriptions"
   | "promos"
+  | "referrals"
   | "notifications"
   | "email"
   | "support"
@@ -34,6 +35,7 @@ export const sections: Section[] = [
   "pricing",
   "subscriptions",
   "promos",
+  "referrals",
   "notifications",
   "email",
   "support",
@@ -56,6 +58,7 @@ export const sectionLabel: Record<Section, string> = {
   pricing: "Pricing",
   subscriptions: "Subscriptions",
   promos: "Promos",
+  referrals: "Referrals",
   notifications: "Notifications",
   email: "Email",
   support: "Support chat",
@@ -78,19 +81,19 @@ const all = sections;
 export const grants: Record<StaffRole, { view: Section[]; edit: Section[] }> = {
   owner: { view: all, edit: all },
   operations: {
-    view: ["dashboard", "analytics", "drivers", "customers", "survey", "map", "rides", "deliveries", "zones", "support", "doc", "audit"],
+    view: ["dashboard", "analytics", "drivers", "customers", "survey", "map", "rides", "deliveries", "zones", "referrals", "support", "doc", "audit"],
     edit: ["drivers", "customers", "survey", "rides", "deliveries", "zones"],
   },
   support: {
-    view: ["dashboard", "analytics", "customers", "drivers", "survey", "map", "rides", "deliveries", "notifications", "email", "support", "doc"],
+    view: ["dashboard", "analytics", "customers", "drivers", "survey", "map", "rides", "deliveries", "referrals", "notifications", "email", "support", "doc"],
     edit: ["customers", "survey", "rides", "deliveries", "notifications", "email", "support"],
   },
   finance: {
-    view: ["dashboard", "analytics", "rides", "pricing", "subscriptions", "promos", "doc"],
+    view: ["dashboard", "analytics", "rides", "pricing", "subscriptions", "promos", "referrals", "doc"],
     edit: ["pricing", "subscriptions", "promos"],
   },
   viewer: {
-    view: ["dashboard", "analytics", "drivers", "customers", "survey", "map", "rides", "deliveries", "support", "doc"],
+    view: ["dashboard", "analytics", "drivers", "customers", "survey", "map", "rides", "deliveries", "referrals", "support", "doc"],
     edit: [],
   },
 };

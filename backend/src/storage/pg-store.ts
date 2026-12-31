@@ -87,6 +87,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS nin_hash TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pay_mode TEXT NOT NULL DEFAULT 'none';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS commission_percent INTEGER;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by_driver_id TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_discount_until BIGINT;
 CREATE UNIQUE INDEX IF NOT EXISTS users_public_code_uidx ON users (public_code) WHERE public_code IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_nin_hash_uidx ON users (nin_hash) WHERE nin_hash IS NOT NULL;
 
@@ -409,6 +411,18 @@ CREATE TABLE IF NOT EXISTS driver_commission_grace_trips (
 );
 CREATE INDEX IF NOT EXISTS driver_commission_grace_driver_idx ON driver_commission_grace_trips (driver_id);
 
+CREATE TABLE IF NOT EXISTS referral_rewards (
+  id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL,
+  customer_id TEXT NOT NULL UNIQUE,
+  ride_id TEXT,
+  reward_days INT NOT NULL DEFAULT 7,
+  discount_percent DOUBLE PRECISION NOT NULL DEFAULT 6.5,
+  driver_discount_until BIGINT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS referral_rewards_driver_idx ON referral_rewards (driver_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS admin_invites (
   token TEXT PRIMARY KEY,
   email TEXT NOT NULL,
@@ -561,6 +575,12 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       lastName: row.last_name || undefined,
       middleName: row.middle_name || undefined,
       referral: row.referral || undefined,
+      referredByDriverId: row.referred_by_driver_id || undefined,
+      referralDiscountUntil:
+        row.referral_discount_until === null ||
+        row.referral_discount_until === undefined
+          ? null
+          : Number(row.referral_discount_until),
       photoUrl: row.photo_url || undefined,
       dob: row.dob || undefined,
       gender: row.gender || undefined,
@@ -588,6 +608,127 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       [code],
     );
     return rows.length > 0;
+  }
+
+  /** Resolve a driver referral code (their public code) to the driver account. */
+  async findDriverByPublicCode(code: string) {
+    const key = String(code || '').trim().toUpperCase();
+    if (!key) return null;
+    const { rows } = await this.pool.query(
+      `SELECT * FROM users WHERE UPPER(public_code) = $1 AND role = 'driver' LIMIT 1`,
+      [key],
+    );
+    return rows[0] ? this.mapUser(rows[0]) : null;
+  }
+
+  /**
+   * A referred customer completed a trip. Give the referring driver 7 days of
+   * 6.5% commission discount (stacks on any remaining discount). Once per customer.
+   */
+  async qualifyReferral(customerId: string, rideId: string) {
+    const now = Date.now();
+    return this.withTx(async (client) => {
+      const customer = await client.query(
+        `SELECT referred_by_driver_id FROM users WHERE id = $1`,
+        [customerId],
+      );
+      const driverId = customer.rows[0]?.referred_by_driver_id as
+        | string
+        | undefined;
+      if (!driverId) return null;
+      const already = await client.query(
+        `SELECT 1 FROM referral_rewards WHERE customer_id = $1 LIMIT 1`,
+        [customerId],
+      );
+      if (already.rows.length) return null;
+      const driver = await client.query(
+        `SELECT role, referral_discount_until FROM users WHERE id = $1 FOR UPDATE`,
+        [driverId],
+      );
+      if (!driver.rows[0] || driver.rows[0].role !== 'driver') return null;
+      const currentUntil = Number(driver.rows[0].referral_discount_until || 0);
+      const until = Math.max(now, currentUntil) + 7 * 86_400_000;
+      await client.query(
+        `UPDATE users SET referral_discount_until = $2, updated_at = $3 WHERE id = $1`,
+        [driverId, until, now],
+      );
+      const id = `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      await client.query(
+        `INSERT INTO referral_rewards (id, driver_id, customer_id, ride_id, reward_days, discount_percent, driver_discount_until, created_at)
+         VALUES ($1,$2,$3,$4,7,6.5,$5,$6)`,
+        [id, driverId, customerId, rideId, until, now],
+      );
+      return { id, driverId, until };
+    });
+  }
+
+  /** Admin desk: referral rewards, active driver discounts and referred signups. */
+  async referralOverview() {
+    const now = Date.now();
+    const rewards = await this.pool.query(
+      `SELECT r.id, r.driver_id, r.customer_id, r.ride_id, r.reward_days,
+              r.discount_percent, r.driver_discount_until, r.created_at,
+              d.name AS driver_name, d.first_name AS driver_first,
+              d.last_name AS driver_last, d.public_code AS driver_code,
+              c.name AS customer_name, c.first_name AS customer_first,
+              c.last_name AS customer_last, c.public_code AS customer_code
+       FROM referral_rewards r
+       LEFT JOIN users d ON d.id = r.driver_id
+       LEFT JOIN users c ON c.id = r.customer_id
+       ORDER BY r.created_at DESC
+       LIMIT 500`,
+    );
+    const active = await this.pool.query(
+      `SELECT id, name, first_name, last_name, public_code,
+              referral_discount_until
+       FROM users
+       WHERE role = 'driver'
+         AND referral_discount_until IS NOT NULL
+         AND referral_discount_until > $1
+       ORDER BY referral_discount_until DESC
+       LIMIT 500`,
+      [now],
+    );
+    const referred = await this.pool.query(
+      `SELECT COUNT(*)::int AS count
+       FROM users
+       WHERE role = 'customer' AND referred_by_driver_id IS NOT NULL`,
+    );
+    const rowName = (row: QueryResultRow, prefix: 'driver' | 'customer') =>
+      row[`${prefix}_name`] ||
+      [row[`${prefix}_first`], row[`${prefix}_last`]]
+        .filter(Boolean)
+        .join(' ') ||
+      '';
+    const plainName = (row: QueryResultRow) =>
+      row.name ||
+      [row.first_name, row.last_name].filter(Boolean).join(' ') ||
+      '';
+    return {
+      rewards: rewards.rows.map((row) => ({
+        id: String(row.id),
+        driverId: String(row.driver_id),
+        driverName: rowName(row, 'driver'),
+        driverCode: row.driver_code || null,
+        customerId: String(row.customer_id),
+        customerName: rowName(row, 'customer'),
+        customerCode: row.customer_code || null,
+        rideId: row.ride_id || null,
+        rewardDays: Number(row.reward_days),
+        discountPercent: Number(row.discount_percent),
+        discountUntil: Number(row.driver_discount_until),
+        createdAt: Number(row.created_at),
+      })),
+      activeDiscounts: active.rows.map((row) => ({
+        driverId: String(row.id),
+        driverName: plainName(row),
+        driverCode: row.public_code || null,
+        discountPercent: 6.5,
+        discountUntil: Number(row.referral_discount_until),
+      })),
+      referredCustomers: Number(referred.rows[0]?.count || 0),
+      now,
+    };
   }
 
   /** Another account already claimed this NIN fingerprint. */
@@ -836,9 +977,10 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
       `INSERT INTO users (
          id, role, phone, email, google_id, password_hash, name,
          first_name, last_name, middle_name, referral, photo_url,
-         dob, gender, address, state, city, lga, identity, nin_hash, public_code, status, created_at, updated_at, admin_role
+         dob, gender, address, state, city, lga, identity, nin_hash, public_code, status, created_at, updated_at, admin_role,
+         referred_by_driver_id, referral_discount_until
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
        )
        ON CONFLICT (id) DO UPDATE SET
          role = EXCLUDED.role,
@@ -851,6 +993,8 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
          last_name = EXCLUDED.last_name,
          middle_name = EXCLUDED.middle_name,
          referral = EXCLUDED.referral,
+         referred_by_driver_id = COALESCE(EXCLUDED.referred_by_driver_id, users.referred_by_driver_id),
+         referral_discount_until = COALESCE(EXCLUDED.referral_discount_until, users.referral_discount_until),
          photo_url = EXCLUDED.photo_url,
          dob = EXCLUDED.dob,
          gender = EXCLUDED.gender,
@@ -890,6 +1034,8 @@ export class PgStore implements OnModuleInit, OnModuleDestroy {
         user.createdAt,
         updatedAt,
         user.adminRole || null,
+        user.referredByDriverId || null,
+        user.referralDiscountUntil ?? null,
       ],
     );
     return { ...user, name: name || undefined, updatedAt };
